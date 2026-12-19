@@ -98,3 +98,14 @@ Tried and removed or abandoned:
 - The app is in Estonian. All text is translatable.
 - Touch-first: large targets, adjustable text size.
 - Summing the last few registrations for a family or group must stay quick.
+
+## 8. Added by the owner after the first design round (December 2026)
+
+**Vouchers instead of compensation limits.** Placing competitors in payment groups with a limit, and tracking "times compensated" against "times left", was finicky. Wanted instead:
+
+- An admin gives a competitor single-use vouchers. Each gives the custom price once. A used voucher cannot be used again.
+- In the portal the admin says how many vouchers each person gets, and can remove some or add one-off vouchers by hand.
+
+**Stebby.** Planned for later, not to be built now: the system reads Stebby's site for people who registered and paid online, and gives each a voucher so they are in the Stebby group once. When the event date passes, that voucher is used up or removed, so it cannot be used at the next event.
+
+Needed now: Stebby's data is sometimes late or missing (sync trouble, or the person paid after the last sync). Someone then arrives saying they paid through Stebby but has no voucher. Staff must still be able to register them as a Stebby payer on the spot, by checking or by trusting them. So Stebby is offered as a payment method in the registration form, the price to pay is 0 as if already paid elsewhere, and the two sides are reconciled later.

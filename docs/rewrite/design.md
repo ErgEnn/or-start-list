@@ -90,6 +90,7 @@ Decisions on the points that report left open:
 - **M2:** a course from a map preference is preselected and locked, as today. The competition group stays editable.
 - **V2 (wrong date):** handled in the UI as the UX report proposes: the app opens today's event by itself, asks once when staff pick an event that is not today, and then keeps the header amber. It does not ask at every save.
 - A cancelled registration keeps its local row with a `cancelled` mark (it is not deleted), so a stale download cannot bring it back.
+- **Vouchers replace the compensation limit** (owner's decision, added after the research reports). Rules P2, P4, P5 and G1 of the report are replaced by section 3.8 below.
 
 ### 3.6 Screens
 
@@ -98,6 +99,26 @@ Specified in `research/06-ux.md`: layouts for both orientations, a docked regist
 ### 3.7 Keyboard
 
 The app draws its own on-screen keyboard (Estonian letters, digits). It is the default because no custom-drawn app meets the conditions Windows uses to show its touch keyboard automatically (`research/03-windows-platform.md`). The Windows keyboard is an optional setting. Windows should be set to never show its keyboard automatically, so the two never stack.
+
+### 3.8 Payment groups, vouchers and Stebby
+
+The old app gave each group member an optional "compensation limit" and counted how many events the group had paid for. The owner found this finicky. It is replaced by vouchers.
+
+**A voucher** is a single-use right for one competitor to have one payment group pay for them at one event.
+
+| | Rule |
+|---|---|
+| Group kinds | A payment group either covers its members every time, or "works with vouchers" (a switch on the group). The third kind, "auto from registrations", is unchanged: no price effect, it only lists returning competitors. |
+| Giving vouchers | In the portal, per competitor and group: give N, add one, remove an unused one. |
+| Using one | When staff register a competitor with payment method "Muu", the app offers the group that gives the lowest price among the groups that cover the competitor. For a voucher group, "covers" means the competitor has a voucher left. Saving records which voucher was spent. |
+| "Used" is never stored | A voucher is used while a registration that is not cancelled names it. Cancelling the registration, or changing how it is paid, frees the voucher by itself. The tablet works this out from the registrations it holds, so it is correct offline. |
+| Price | The member's own price for that group if one is set, otherwise the group's price. |
+| When vouchers run out | The competitor no longer gets the group's price, colour or place in the group's list, until an admin gives more. |
+| At the desk without a voucher | Staff can still pick the group by hand. The registration is recorded as paid by that group *without a voucher*, and the portal lists these for an admin to settle. For a group that does not use vouchers, picking it by hand also adds the competitor as a member, as before. |
+
+**Stebby** is a payment method: `Sula | Ülekanne | Võlg | Muu | Stebby`. It means the competitor paid through Stebby outside this system. The amount to collect is 0. The registration is marked Stebby so the list can be checked against Stebby's records later. Staff can choose it for anyone, because the Stebby data may be late or missing.
+
+**Not built yet (owner's plan):** reading Stebby's site and giving each person who paid there a voucher for that event, which lapses when the event date passes. The voucher row would gain an optional event it is valid for; nothing else in the model changes.
 
 ## 4. Portal
 
@@ -108,6 +129,7 @@ Detail: `research/08-portal.md`. In short:
 - Device events are stored as received (append-only) and applied to ordinary tables (`registrations`, `competitor_corrections`, …) that the existing pages read.
 - Devices pair with a one-time code and then use a long random token, stored hashed.
 - New page: **Corrections**, listing what staff changed at the desk that the official register does not yet reflect.
+- Payment-group members page: the compensation limit, its "+1" button and the "used" count are replaced by vouchers (give N, add one, remove an unused one, see which event used each).
 - Info pages are stored as a validated Tiptap JSON document, not HTML.
 - Removed: nine old sync endpoints, the rental-SI page, the unused per-event tables, the CORS-for-everyone middleware, the default `admin123` password.
 
@@ -129,6 +151,7 @@ One unsigned exe. First install by hand (USB stick or "Run anyway"). After that 
 | Self-update | Designed, not built. |
 | "Export unsynced data to a file" | For a tablet that can never get online again. The journal file already holds the data; an import page in the portal is the missing half. |
 | Placeholder event when the tablet has never received today's event | Needs an owner decision (section 10). |
+| Stebby import (vouchers given automatically from Stebby's site, lapsing after the event) | Owner's plan for later. Stebby exists now as a payment method staff choose by hand. |
 | Push from portal to tablet (WebSocket) | The tablet asks every 30 seconds; enough for this use. |
 
 ## 8. Where this differs from the research reports
@@ -150,7 +173,7 @@ Each is a deliberate difference from the old app. Each is a few lines to flip.
 1. **Search matches the start of any word**, not only the start of the whole field. `liis` finds "Mari-Liis".
 2. **Search finds names beginning with Õ Ä Ö Ü Š Ž.** In the old app it could not (a bug).
 3. **Who pays is the group with the lowest price.** The old app charged the lowest price but could name a different group as payer when a person was in several.
-4. **Editing a registration does not use up a second compensation.** The old count included the event being edited.
+4. **Vouchers replace the compensation limit**, as the owner asked (section 3.8). Two details were decided here and are easy to change: "works with vouchers" is a switch on the whole group, not per member; and when staff pick a voucher group by hand for someone without a voucher, the person is *not* added to the group, the registration is only marked for an admin.
 5. **A person with no birth year gets the open (no age limit) groups first**, not the youngest class.
 6. **Reopening a registered person keeps their competition group.** The old app reset it to the first eligible one.
 7. **Names starting with É and similar are reachable from the letter bar**, under E.
@@ -163,7 +186,8 @@ Each is a deliberate difference from the old app. Each is a few lines to flip.
 
 1. **If the tablet has never received today's event** (created in the portal after the tablet's last sync), staff cannot register anyone for it. Should the app offer an "unplanned event" for that day, which an admin later attaches to the real one?
 2. **Should a map-preference course stay locked?** The UX report suggests preselecting it but letting staff change it.
-3. **Does the portal run on HTTPS?** The tablet accepts plain HTTP but warns, because the device token would travel unencrypted.
+3. **Can one payment group mix "always covered" members and voucher members?** The design makes it one or the other per group. If you need both in one group today, say so.
+4. **Does the portal run on HTTPS?** The tablet accepts plain HTTP but warns, because the device token would travel unencrypted.
 
 ## 11. UI toolkit
 

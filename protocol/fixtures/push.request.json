@@ -40,7 +40,8 @@
         "priceCents": 1200,
         "paidCents": 650,
         "paymentMethod": "other",
-        "payingGroupId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e"
+        "payingGroupId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
+        "voucherId": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a"
       }
     },
     {

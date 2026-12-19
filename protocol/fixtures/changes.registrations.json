@@ -8,12 +8,13 @@
       "body": { "eventId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "competitorId": "10452", "courseId": null,
                 "competitionGroupId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", "priceCents": 1200, "paidCents": 650,
                 "paymentMethod": "other", "payingGroupId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
+                "voucherId": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a",
                 "cancelled": false, "changedAtMs": 1797664443120 } },
     { "c": "registration", "rev": 88236, "del": false,
       "body": { "eventId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "competitorId": "99001",
                 "courseId": "c0a80101-0000-4000-8000-000000000001",
-                "competitionGroupId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6f", "priceCents": 1000, "paidCents": 1000,
-                "paymentMethod": "cash", "payingGroupId": null,
+                "competitionGroupId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6f", "priceCents": 1000, "paidCents": 0,
+                "paymentMethod": "stebby", "payingGroupId": null, "voucherId": null,
                 "cancelled": true, "changedAtMs": 1797664444000 } }
   ]
 }
