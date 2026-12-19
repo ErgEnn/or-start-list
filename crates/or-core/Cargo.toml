@@ -1,0 +1,19 @@
+[package]
+name = "or-core"
+description = "Pure domain logic for OR Start List: no I/O, no clocks, no threads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+proptest = "1"

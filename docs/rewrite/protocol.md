@@ -110,6 +110,8 @@ What this gives:
 
 Events are applied in the same transaction that stores them, before the response is sent. So once the tablet holds an acknowledgement for `seq` N, every row it downloads afterwards already reflects events 1 to N.
 
+**Applying an event always gives every row it addresses a new `rev`, even when nothing in the row changed.** The tablet holds back downloaded rows while its own event for that row is unacknowledged (section 5.4); the new `rev` is what makes the portal's version of the row reach the tablet afterwards. For the same reason `competitor.added` and `competitor.corrected` always leave a correction row for each field they carry: one that equals the official value is stored as resolved, so the tablet receives its `del` and drops its local overlay.
+
 Each stored event is applied inside its own savepoint. If applying fails, the event stays stored and acknowledged and is marked `failed` with the reason, for the "Sync problems" list in the portal.
 
 | Event | Effect |
