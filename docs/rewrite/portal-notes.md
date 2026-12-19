@@ -15,6 +15,7 @@ For anyone (person or agent) changing `apps/portal`. The rules also sit in the h
 | `lib/competitors.ts`, `lib/source-competitors.ts`, `lib/source-competitor-csv.ts`, `lib/source-competitor-scheduler.ts` | Directory search; the import from the federation register (XML and CSV) and its one-minute tick |
 | `lib/corrections.ts` | Desk corrections: list, dismiss, auto-resolve when the register agrees |
 | `lib/login.ts` | Admin login check with throttling |
+| `lib/old-portal.ts` | First start on the old version's database: sets its tables aside in the schema `old_portal`, keeps the admin users |
 | `lib/sync/changes.ts` | `lanes` (collection → table → body), `changesSince`, `syncHeads`, `rotateEpoch` |
 | `lib/sync/ingest.ts` | `ingestEvents(tx, deviceId, streamId, events)`: stores device events and applies them |
 | `lib/sync/protocol.ts` | Zod schemas of the sync protocol, tested against `protocol/fixtures/` |

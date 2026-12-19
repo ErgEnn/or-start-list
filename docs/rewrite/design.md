@@ -9,7 +9,7 @@ Branch `rewrite`. Inputs: the brief in `docs/rewrite-brief/` and eight design re
 | Portal | Same framework (Next.js, Ant Design, PostgreSQL, Docker), same pages and look. New schema, real migrations, new device communication, a corrections page. |
 | Tablet app | New native Rust app. One exe, one process. All data in memory for the UI, all facts in a local SQLite log. |
 | Communication | Event-sourced upload plus a revision-numbered download, as two separate requests. Contract in `protocol.md`. |
-| Old code | `apps/desktop` (Tauri), `packages/shared`, `packages/eol-import` are removed on this branch. No data migration; the old database is archived. |
+| Old code | `apps/desktop` (Tauri), `packages/shared`, `packages/eol-import` are removed on this branch. No data migration. The first start of the new portal on the old database moves the old tables, unchanged, into the schema `old_portal` and starts the new schema empty; admin users are carried over (section 4). |
 
 The three requirements that shape everything:
 
@@ -134,6 +134,8 @@ Detail: `research/08-portal.md`. In short:
 - Payment-group members page: the compensation limit, its "+1" button and the "used" count are replaced by vouchers (give N, add one, remove an unused one, see which event used each).
 - Info pages are stored as a validated Tiptap JSON document, not HTML.
 - Removed: nine old sync endpoints, the rental-SI page, the unused per-event tables, the CORS-for-everyone middleware, the default `admin123` password.
+
+**Upgrading from the old version.** Nothing has to be done by hand. At its first start on the old version's database the portal sees tables but no migration journal, renames the schema `public` to `old_portal` (the old data stays there as it was, readable with SQL), creates a new `public`, applies the migrations and copies the admin users over so they keep their passwords. To go back to the old version: `drop schema public cascade; drop schema drizzle cascade; alter schema old_portal rename to public;`. Take a database backup before the upgrade all the same.
 
 ## 5. Communication
 

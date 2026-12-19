@@ -44,4 +44,5 @@ pnpm test
 
 - Settings go in `apps/portal/.env` (template: `apps/portal/.env.example`).
 - The database schema is `apps/portal/lib/db/schema.ts`. Migrations are in `apps/portal/drizzle/` and are **applied automatically when the portal starts**. After changing the schema run `pnpm --filter @or/portal db:generate` and commit the new migration.
+- Upgrading from the old version needs no manual step: at its first start the portal moves the old tables, unchanged, into the schema `old_portal` and keeps the admin users (`docs/rewrite/design.md` section 4). Back up the database first.
 - The first admin user is created at start-up when none exists, from `PORTAL_DEFAULT_ADMIN_USERNAME` and `PORTAL_DEFAULT_ADMIN_PASSWORD`. Without a password variable a random one is printed once in the log.
