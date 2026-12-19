@@ -1079,6 +1079,104 @@ pub fn quick_jump(
 }
 
 // ---------------------------------------------------------------------------
+// Recents
+
+/// One line of recents: `(time, name, course, cents)`. A long name is cut.
+pub fn recents_line(ui: &Ui, rect: Rect, s: f32, entry: (&str, &str, &str, i64), tinted: bool) {
+    let size = theme::secondary_size(s).min(26.0);
+    let painter = ui.painter();
+    if tinted {
+        painter.rect_filled(rect, 0, color::PRIMARY_TINT);
+    }
+    let (time, name, course, cents) = entry;
+    let y = rect.center().y;
+    let time_width = text(ui, "00:00", regular(size), color::INK_500).size().x;
+    paint_left(
+        painter,
+        pos2(rect.left() + PAD, y),
+        text(ui, time, regular(size), color::INK_500),
+    );
+    let amount = text(ui, &strings::eur(cents), regular(size), color::INK_900);
+    let amount_left = rect.right() - PAD - amount.size().x;
+    paint_left(painter, pos2(amount_left, y), amount);
+    let course = text(ui, course, semibold(size), color::INK_900);
+    let course_left = amount_left - 2.0 * PAD - course.size().x;
+    paint_left(painter, pos2(course_left, y), course);
+    let name_left = rect.left() + PAD + time_width + 12.0;
+    let name = elided(
+        ui,
+        name,
+        semibold(size),
+        color::INK_900,
+        course_left - 12.0 - name_left,
+    );
+    paint_left(painter, pos2(name_left, y), name);
+}
+
+/// A receipt-style running total: `── Viimased 3 ── 13,00 €`.
+pub fn subtotal_line(ui: &Ui, rect: Rect, s: f32, count: usize, cents: i64) {
+    let size = (theme::secondary_size(s) * 0.9).clamp(14.0, 22.0);
+    let painter = ui.painter();
+    let y = rect.center().y;
+    let amount = painter.text(
+        pos2(rect.right() - PAD, y),
+        egui::Align2::RIGHT_CENTER,
+        strings::eur(cents),
+        semibold(size),
+        color::INK_700,
+    );
+    let label = painter.text(
+        pos2(amount.left() - 12.0, y),
+        egui::Align2::RIGHT_CENTER,
+        strings::last_n(count),
+        regular(size),
+        color::INK_700,
+    );
+    painter.hline(
+        rect.left() + PAD..=label.left() - 12.0,
+        y,
+        Stroke::new(1.0, color::LINE),
+    );
+}
+
+/// `Viimased registreerimised (37)   Vaata kõiki ›` and, in portrait, the
+/// collapse chevron. Returns true when it was tapped.
+pub fn recents_header(ui: &mut Ui, rect: Rect, count: usize, chevron: Option<Icon>) -> bool {
+    let response = tap_target(ui, rect, Sense::click());
+    label_info(&response, strings::SEE_ALL);
+    let painter = ui.painter();
+    let y = rect.center().y;
+    let mut right = rect.right() - PAD;
+    if let Some(icon) = chevron {
+        icons::paint(painter, icon, pos2(right - 10.0, y), 20.0, color::INK_700);
+        right -= 20.0 + PAD;
+    }
+    icons::paint(
+        painter,
+        Icon::ChevronRight,
+        pos2(right - 8.0, y),
+        16.0,
+        color::ACCENT,
+    );
+    let see_all = painter.text(
+        pos2(right - 18.0, y),
+        egui::Align2::RIGHT_CENTER,
+        strings::SEE_ALL,
+        semibold(theme::CAPTION_FONT),
+        color::ACCENT,
+    );
+    let title = elided(
+        ui,
+        &strings::recent_registrations(count),
+        semibold(theme::CAPTION_FONT),
+        color::INK_700,
+        see_all.left() - 12.0 - rect.left() - PAD,
+    );
+    paint_left(painter, pos2(rect.left() + PAD, y), title);
+    response.clicked()
+}
+
+// ---------------------------------------------------------------------------
 // Header, sync, toast
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1272,9 +1370,9 @@ pub fn header(ui: &mut Ui, rect: Rect, data: &Header<'_>) -> Option<HeaderAction
     action
 }
 
-/// Header of a secondary page: `‹ Tagasi` at the left, the title centred.
-/// Returns true when back was tapped.
-pub fn page_header(ui: &mut Ui, rect: Rect, title: &str) -> bool {
+/// Header of a secondary page: `‹ Tagasi` at the left (when there is somewhere
+/// to go back to), the title centred. Returns true when back was tapped.
+pub fn page_header(ui: &mut Ui, rect: Rect, title: &str, back: bool) -> bool {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, color::HEADER);
     paint_centered(
@@ -1282,6 +1380,9 @@ pub fn page_header(ui: &mut Ui, rect: Rect, title: &str) -> bool {
         rect.center(),
         text(ui, title, semibold(CHROME_FONT), Color32::WHITE),
     );
+    if !back {
+        return false;
+    }
 
     let label = text(ui, strings::BACK, semibold(CHROME_FONT), Color32::WHITE);
     let back = Rect::from_min_size(

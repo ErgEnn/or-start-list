@@ -15,6 +15,8 @@ use or_tablet::layout::{self, LayoutInput};
 use or_tablet::richtext::rich_text;
 use or_tablet::{strings, theme};
 
+mod app;
+
 const LANDSCAPE: Vec2 = vec2(1280.0, 800.0);
 const PORTRAIT: Vec2 = vec2(800.0, 1280.0);
 

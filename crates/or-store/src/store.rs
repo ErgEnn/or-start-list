@@ -68,6 +68,8 @@ pub(crate) struct Store {
     acked: u64,
     generation: i64,
     epoch: Option<String>,
+    /// Lines of committed events the journal refused; tried again with the next save.
+    unjournaled: Vec<String>,
 }
 
 impl Store {
@@ -81,7 +83,7 @@ impl Store {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
         let head = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event_log", [], |row| row.get(0))?;
-        let mut store = Store { conn, journal, head, acked, generation, epoch };
+        let mut store = Store { conn, journal, head, acked, generation, epoch, unjournaled: Vec::new() };
         store.reconcile(journaled)?;
         Ok(store)
     }
@@ -158,11 +160,22 @@ impl Store {
 
     /// A save. `Err`: nothing was saved. Otherwise the events are committed in
     /// the database, and the inner result says whether they also reached the
-    /// journal. Only then is the save done.
+    /// journal, the second copy.
     pub(crate) fn append(&mut self, at_ms: i64, events: Vec<LocalEvent>) -> Result<(Vec<Change>, io::Result<()>)> {
         let events = events.into_iter().map(|event| (schema::new_id(), at_ms, event)).collect();
         let (lines, changes) = self.record(events)?;
-        Ok((changes, self.journal.append(&lines)))
+        // What the journal refused before goes first, so it stays in seq order.
+        self.unjournaled.extend(lines);
+        let journaled = self.journal.append(&self.unjournaled);
+        if journaled.is_ok() {
+            self.unjournaled.clear();
+        }
+        Ok((changes, journaled))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn journal_file(&mut self) -> &mut fs::File {
+        self.journal.file_mut()
     }
 
     pub(crate) fn epoch_is(&self, epoch: &str) -> bool {

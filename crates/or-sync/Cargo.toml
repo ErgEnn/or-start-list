@@ -1,5 +1,6 @@
 [package]
 name = "or-sync"
+description = "Sync with the portal: wire types, HTTP client, the sync thread."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +13,12 @@ workspace = true
 [dependencies]
 or-core = { path = "../or-core" }
 or-store = { path = "../or-store" }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# native-tls: SChannel on Windows (no C compiler, NASM or CMake needed, and it
+# trusts the Windows certificate store); OpenSSL on Linux for development.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "gzip", "json"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -48,6 +48,11 @@ impl Journal {
         Ok((Journal { file, len: keep as u64 }, events))
     }
 
+    #[cfg(test)]
+    pub(crate) fn file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+
     /// Appends one line per event and flushes them to the disk.
     pub(crate) fn append(&mut self, lines: &[String]) -> io::Result<()> {
         let mut bytes = Vec::new();

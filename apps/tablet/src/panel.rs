@@ -1,0 +1,1169 @@
+//! The registration panel (docs/rewrite/research/06-ux.md §3.1): the right
+//! column in landscape, a bottom sheet in portrait. It renders a `DraftView`
+//! and calls the draft's setters; every rule lives in `or-core`.
+
+use egui::scroll_area::ScrollSource;
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    Align, Align2, Color32, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use or_core::{Birth, CourseChoice, Date, Draft, DraftView, Gender, Model, PaymentMethod, Problem};
+
+use crate::app::{date_text, hhmm};
+use crate::icons::{self, Icon};
+use crate::keyboard::{self, KeyAction, KeyLayout, KeyboardState};
+use crate::layout::PANEL_FOOTER;
+use crate::main_screen::{caption, color32, names};
+use crate::strings;
+use crate::theme::{self, GAP, PAD, RADIUS, SECTION_GAP, color, regular, semibold};
+use crate::widgets::{self, ButtonKind, CourseOption, region};
+
+/// The numeric field the pad types into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Amount,
+    /// New competitor: an EOL code typed by hand.
+    Code,
+    /// New competitor: four digits.
+    BirthYear,
+    /// Correction: `PPKKAAAA`.
+    BirthDate,
+}
+
+impl Field {
+    fn max_length(self) -> usize {
+        match self {
+            Field::Amount | Field::BirthDate => 8,
+            Field::Code => 7,
+            Field::BirthYear => 4,
+        }
+    }
+}
+
+pub struct Panel {
+    pub draft: Draft,
+    field: Option<Field>,
+    /// What was typed into `field`.
+    typed: String,
+    /// The typed year or date does not exist.
+    typed_invalid: bool,
+    /// "Paranda andmeid" is open.
+    fixing: bool,
+    /// Save was tapped with something missing: say what.
+    tried: bool,
+    /// Scroll the active field, or the first problem, into view.
+    reveal: bool,
+    /// The save the store has not answered yet.
+    pub saving: Option<u64>,
+    /// The store could not record the save: its reason.
+    pub failed: Option<String>,
+    pad: KeyboardState,
+    /// Hardware-keyboard input for the active field, handed over by the screen.
+    pub(crate) keys: Vec<KeyAction>,
+    /// Portrait: how tall the sheet wants to be. Known one frame late.
+    pub(crate) sheet_height: f32,
+    /// Where the number pad was drawn last frame, if it is up.
+    pub pad_rect: Option<Rect>,
+    /// Not drawn yet: the body starts at its top, wherever the last panel was left.
+    fresh: bool,
+}
+
+/// What the panel needs from the app for one frame.
+pub(crate) struct Env<'a> {
+    pub model: &'a Model,
+    pub s: f32,
+    pub landscape: bool,
+    pub this_year: i16,
+    /// The open event is not today's: its date, for the note above Save.
+    pub wrong_date: Option<String>,
+}
+
+pub(crate) enum Action {
+    Close,
+    Save,
+    Remove,
+    /// The typed code belongs to someone: open that person instead.
+    Open(String),
+}
+
+/// A tap, applied to the draft after the frame is drawn (the view borrows it).
+enum Edit {
+    Course(CourseChoice),
+    Group(String),
+    Method(PaymentMethod),
+    Payer(Option<String>),
+    Gender(Gender),
+    Code(String),
+    ResetPaid,
+    Activate(Field),
+    ToggleFixing,
+}
+
+impl Panel {
+    pub fn new(draft: Draft, model: &Model) -> Panel {
+        let view = draft.view(model);
+        // Missing data is asked for right away.
+        let fixing = !view.is_new && (view.gender.is_none() || view.birth.is_none());
+        Panel {
+            draft,
+            field: None,
+            typed: String::new(),
+            typed_invalid: false,
+            fixing,
+            tried: false,
+            reveal: false,
+            saving: None,
+            failed: None,
+            pad: KeyboardState::default(),
+            keys: Vec::new(),
+            sheet_height: 640.0,
+            pad_rect: None,
+            fresh: true,
+        }
+    }
+
+    pub(crate) fn show_problems(&mut self) {
+        self.tried = true;
+        self.reveal = true;
+    }
+
+    /// Applies key presses to the active field and, through it, to the draft.
+    fn type_keys(&mut self, keys: &[KeyAction], this_year: i16) {
+        let Some(field) = self.field else { return };
+        if keys.is_empty() {
+            return;
+        }
+        for &key in keys {
+            match key {
+                KeyAction::Char(c) => {
+                    let separator = field == Field::Amount && matches!(c, ',' | '.');
+                    if (c.is_ascii_digit() || separator) && self.typed.len() < field.max_length() {
+                        self.typed.push(c);
+                    }
+                }
+                KeyAction::Backspace => {
+                    self.typed.pop();
+                }
+                KeyAction::Clear => self.typed.clear(),
+                KeyAction::Hide => {}
+            }
+        }
+        self.typed_invalid = false;
+        let complete = self.typed.len() == field.max_length();
+        let number = |range: std::ops::Range<usize>| {
+            self.typed
+                .get(range)
+                .and_then(|digits| digits.parse::<i16>().ok())
+        };
+        let plausible = |year: &i16| (1900..=this_year).contains(year);
+        match field {
+            Field::Amount => self
+                .draft
+                .set_paid_text((!self.typed.is_empty()).then_some(self.typed.as_str())),
+            Field::Code => self.draft.set_code(&self.typed),
+            Field::BirthYear if complete => match number(0..4).filter(plausible) {
+                Some(year) => self.entered(Birth::Year(year)),
+                None => self.typed_invalid = true,
+            },
+            Field::BirthDate if complete => {
+                let date = number(4..8)
+                    .filter(plausible)
+                    .zip(number(2..4))
+                    .zip(number(0..2))
+                    .and_then(|((year, month), day)| Date::new(year, month as u8, day as u8));
+                match date {
+                    Some(date) => self.entered(Birth::Date(date)),
+                    None => self.typed_invalid = true,
+                }
+            }
+            Field::BirthYear | Field::BirthDate => {}
+        }
+    }
+
+    /// The last digit of a birth value: record it and put the pad away.
+    fn entered(&mut self, birth: Birth) {
+        self.draft.set_birth(birth);
+        self.field = None;
+        self.typed.clear();
+    }
+
+    fn apply(&mut self, edit: Edit, new_without_birth: bool) {
+        // A changed price basis resets a typed amount (the draft drops it too).
+        let leave_amount = |panel: &mut Panel| {
+            if panel.field == Some(Field::Amount) {
+                panel.field = None;
+                panel.typed.clear();
+            }
+        };
+        match edit {
+            Edit::Course(course) => self.draft.set_course(course),
+            Edit::Group(id) => {
+                self.draft.set_group(&id);
+                leave_amount(self);
+            }
+            Edit::Method(method) => {
+                self.draft.set_method(method);
+                leave_amount(self);
+            }
+            Edit::Payer(id) => {
+                self.draft.pick_payer(id.as_deref());
+                leave_amount(self);
+            }
+            Edit::Gender(gender) => {
+                self.draft.set_gender(gender);
+                // New competitor: the birth year comes next, its pad opens by itself.
+                if new_without_birth {
+                    self.activate(Field::BirthYear);
+                }
+            }
+            Edit::Code(code) => {
+                self.draft.set_code(&code);
+                self.field = None;
+                self.typed.clear();
+            }
+            Edit::ResetPaid => {
+                self.draft.set_paid_text(None);
+                self.field = None;
+                self.typed.clear();
+            }
+            // Tapping the active field again puts the pad away.
+            Edit::Activate(field) if self.field == Some(field) => self.field = None,
+            Edit::Activate(field) => self.activate(field),
+            Edit::ToggleFixing => {
+                self.fixing = !self.fixing;
+                if !self.fixing && self.field == Some(Field::BirthDate) {
+                    self.field = None;
+                }
+            }
+        }
+    }
+
+    fn activate(&mut self, field: Field) {
+        self.field = Some(field);
+        self.typed.clear();
+        self.typed_invalid = false;
+        // The amount is pinned; the other fields may be scrolled out of sight.
+        self.reveal = field != Field::Amount;
+        if field == Field::Code {
+            self.typed = self.draft.competitor_id().to_owned();
+        }
+    }
+}
+
+fn method_label(method: PaymentMethod) -> &'static str {
+    match method {
+        PaymentMethod::Cash => strings::PAYMENT_CASH,
+        PaymentMethod::Transfer => strings::PAYMENT_TRANSFER,
+        PaymentMethod::Debt => strings::PAYMENT_DEBT,
+        PaymentMethod::Other => strings::PAYMENT_OTHER,
+        PaymentMethod::Stebby => strings::PAYMENT_STEBBY,
+    }
+}
+
+fn birth_text(birth: Birth) -> String {
+    match birth {
+        Birth::Year(year) => year.to_string(),
+        Birth::Date(date) => date_text(date),
+    }
+}
+
+/// `15031987` as typed so far: `15.03.19`.
+fn dotted(digits: &str) -> String {
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at == 2 || at == 4 {
+            out.push('.');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Text wrapped at the ui's width.
+fn wrapped(ui: &mut Ui, mut job: LayoutJob, width: f32) {
+    job.wrap.max_width = width;
+    let galley = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color::INK_900);
+}
+
+/// A field the number pad types into. Shows `text`, or `hint` while empty.
+fn number_field(
+    ui: &mut Ui,
+    s: f32,
+    label: &str,
+    text: &str,
+    hint: &str,
+    active: bool,
+    bad: bool,
+) -> egui::Response {
+    let size = vec2(ui.available_width().min(420.0), theme::control_height(s));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let outline = match (bad, active) {
+        (true, _) => color::DANGER,
+        (false, true) => color::ACCENT,
+        (false, false) => color::LINE_STRONG,
+    };
+    let fill = if response.is_pointer_button_down_on() {
+        theme::pressed(color::SURFACE)
+    } else {
+        color::SURFACE
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        RADIUS,
+        fill,
+        Stroke::new(2.0, outline),
+        StrokeKind::Inside,
+    );
+    let font = theme::content_size(s);
+    let at = pos2(rect.left() + PAD, rect.center().y);
+    let shown = if text.is_empty() {
+        painter.text(at, Align2::LEFT_CENTER, hint, regular(font), color::INK_500);
+        at.x
+    } else {
+        painter
+            .text(
+                at,
+                Align2::LEFT_CENTER,
+                text,
+                semibold(font),
+                color::INK_900,
+            )
+            .right()
+            + 3.0
+    };
+    if active {
+        painter.vline(
+            shown,
+            rect.y_range().shrink(12.0),
+            Stroke::new(2.0, color::ACCENT),
+        );
+    }
+    response
+}
+
+/// `✎ Paranda andmeid`: text in the accent colour, as tall as a badge but with
+/// a full-size tap target around it.
+fn link(ui: &mut Ui, s: f32, icon: Icon, label: &str) -> bool {
+    let size = theme::secondary_size(s);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), semibold(size), color::ACCENT);
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(size + 6.0 + galley.size().x, size + 12.0),
+        Sense::hover(),
+    );
+    let target = rect.expand2(vec2(GAP, (theme::TOUCH_MIN - rect.height()).max(0.0) / 2.0));
+    let response = widgets::tap_target(ui, target, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let painter = ui.painter();
+    if response.is_pointer_button_down_on() {
+        painter.rect_filled(rect.expand(4.0), RADIUS, color::ACCENT_TINT);
+    }
+    icons::paint(
+        painter,
+        icon,
+        pos2(rect.left() + size / 2.0, rect.center().y),
+        size,
+        color::ACCENT,
+    );
+    painter.galley(
+        pos2(
+            rect.left() + size + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color::ACCENT,
+    );
+    response.clicked()
+}
+
+/// Draws the panel in `rect`. Returns what staff asked for.
+pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) -> Option<Action> {
+    let s = env.s;
+    let f = theme::content_size(s);
+    let small = theme::secondary_size(s);
+    let saving = panel.saving.is_some();
+
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 0, color::SURFACE);
+    if env.landscape {
+        painter.vline(
+            rect.left() + 0.5,
+            rect.y_range(),
+            Stroke::new(1.0, color::LINE),
+        );
+    } else {
+        painter.hline(
+            rect.x_range(),
+            rect.top() + 1.0,
+            Stroke::new(2.0, color::LINE_STRONG),
+        );
+    }
+
+    // Pinned under the scrolling body, bottom up: the buttons (with the
+    // wrong-date note), the amount to pay, the "not saved" banner, the pad.
+    let note_height = if env.wrong_date.is_some() { 28.0 } else { 0.0 };
+    let price_height = (1.8 * f).max(theme::TOUCH_MIN);
+    // NOT SAVED, what to do, and the reason as the store gave it: wrapped, never cut off.
+    let banner_text = panel.failed.as_deref().map(|reason| {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = rect.width() - 2.0 * PAD;
+        let headline = format!("{} · {}\n", strings::NOT_SAVED, strings::FAILED_SAVE_RETRY);
+        job.append(
+            &headline,
+            0.0,
+            TextFormat::simple(semibold(theme::CAPTION_FONT), Color32::WHITE),
+        );
+        job.append(
+            reason,
+            0.0,
+            TextFormat::simple(regular(theme::LABEL_FONT), Color32::WHITE),
+        );
+        painter.layout_job(job)
+    });
+    let banner_height = banner_text
+        .as_ref()
+        .map_or(0.0, |text| text.size().y + 2.0 * GAP);
+    let pad_size = panel.field.map_or(Vec2::ZERO, |_| {
+        keyboard::numpad_size(rect.width() - 2.0 * PAD)
+    });
+    let pinned = PANEL_FOOTER + note_height + price_height + banner_height + pad_size.y;
+    let mut slice = rect.bottom();
+    let mut take = |height: f32| {
+        let bottom = slice;
+        slice = (slice - height).max(rect.top());
+        Rect::from_min_max(pos2(rect.left(), slice), pos2(rect.right(), bottom))
+    };
+    let footer = take(PANEL_FOOTER + note_height);
+    let price_row = take(price_height);
+    let banner = take(banner_height);
+    let pad_row = take(pad_size.y);
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), slice));
+
+    // Keys first, so this frame already shows what they did.
+    let mut keys = std::mem::take(&mut panel.keys);
+    panel.pad_rect = panel
+        .field
+        .map(|_| Rect::from_center_size(pad_row.center(), pad_size));
+    if let Some(pad) = panel.pad_rect.filter(|_| !saving) {
+        keys.extend(keyboard::keyboard(
+            ui,
+            pad,
+            KeyLayout::Numpad,
+            &mut panel.pad,
+        ));
+        panel.type_keys(&keys, env.this_year);
+    }
+
+    let Panel {
+        draft,
+        field,
+        typed,
+        typed_invalid,
+        fixing,
+        tried,
+        reveal,
+        sheet_height,
+        fresh,
+        ..
+    } = &mut *panel;
+    let view = draft.view(env.model);
+    let field = *field;
+    let has = |problem: Problem| view.problems.contains(&problem);
+    let missing =
+        |problem: Problem, message: &'static str| (*tried && has(problem)).then_some(message);
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut action = None;
+    let mut content_height = 0.0;
+    // Scrolls a rect of the body into view once, when asked to.
+    let mut reveal_rect = |ui: &Ui, rect: Rect| {
+        if std::mem::take(reveal) {
+            ui.scroll_to_rect(rect.expand(PAD), Some(Align::Center));
+        }
+    };
+
+    region(ui, "panel", top.shrink2(vec2(PAD, 0.0)), |ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        ui.add_space(GAP);
+        // Who: name, then the facts staff check against the person in front of them.
+        let name_width = ui.available_width() - 56.0;
+        let title_font = theme::title_size(s);
+        let mut name = LayoutJob::default();
+        match &view.competitor {
+            Some(row) => {
+                let (last_name, first_name) = names(row);
+                name.append(
+                    &last_name.to_uppercase(),
+                    0.0,
+                    TextFormat::simple(semibold(title_font), color::INK_900),
+                );
+                name.append(
+                    &format!(" {first_name}"),
+                    0.0,
+                    TextFormat::simple(regular(title_font), color::INK_900),
+                );
+            }
+            None => name.append(
+                strings::ADD_NEW_COMPETITOR,
+                0.0,
+                TextFormat::simple(semibold(title_font), color::INK_900),
+            ),
+        }
+        wrapped(ui, name, name_width);
+
+        let mut facts = Vec::new();
+        if !draft.competitor_id().trim().is_empty() {
+            facts.push(format!("EOL {}", draft.competitor_id().trim()));
+        }
+        if !view.is_new {
+            facts.extend(view.gender.map(|gender| match gender {
+                Gender::Male => strings::GENDER_SHORT_M.to_owned(),
+                Gender::Female => strings::GENDER_SHORT_F.to_owned(),
+            }));
+            facts.extend(view.birth.map(birth_text));
+        }
+        let club = view
+            .competitor
+            .as_ref()
+            .map_or("", |row| row.competitor.club.as_str());
+        if !club.is_empty() {
+            facts.push(club.to_owned());
+        }
+        if !facts.is_empty() {
+            let facts = LayoutJob::simple(
+                facts.join(" · "),
+                regular(small),
+                color::INK_700,
+                name_width,
+            );
+            wrapped(ui, facts, name_width);
+        }
+
+        // Rows as tall as a badge, not as a button: the link brings its own tap target.
+        let button_height = std::mem::take(&mut ui.spacing_mut().interact_size.y);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(row) = &view.competitor {
+                for card in &row.competitor.si_cards {
+                    widgets::badge(ui, s, None, None, &format!("{} {card}", strings::SI_READER));
+                }
+            }
+            for group in view
+                .candidates
+                .iter()
+                .filter_map(|payer| env.model.payment_group(&payer.group_id))
+            {
+                widgets::badge(
+                    ui,
+                    s,
+                    Some(group.color.map_or(color::LINE_STRONG, color32)),
+                    None,
+                    &group.name,
+                );
+            }
+            if view.waterproof_map {
+                widgets::badge(ui, s, None, Some(Icon::Drop), strings::WATERPROOF_MAP);
+            }
+            if let Some(registration) = view.existing {
+                widgets::badge(
+                    ui,
+                    s,
+                    None,
+                    Some(Icon::Check),
+                    &strings::registered_at(&hhmm(registration.changed_at_ms)),
+                );
+            }
+            if !view.is_new && link(ui, s, Icon::Pencil, strings::FIX_DATA) {
+                edits.push(Edit::ToggleFixing);
+            }
+        });
+        ui.spacing_mut().interact_size.y = button_height;
+        let line = ui.cursor().top();
+        painter.hline(rect.x_range(), line, Stroke::new(1.0, color::LINE));
+        let head_height = line - top.top();
+
+        let mut body = ScrollArea::vertical()
+            .id_salt("body")
+            .auto_shrink(false)
+            .scroll_source(ScrollSource::ALL);
+        if std::mem::take(fresh) {
+            body = body.vertical_scroll_offset(0.0);
+        }
+        let body = body.show(ui, |ui| {
+            ui.add_space(GAP);
+
+            if view.is_new {
+                // Who they are: a code, then gender and birth year.
+                let code = draft.competitor_id();
+                let free = env.model.free_codes();
+                let code_problem = if has(Problem::CodeTaken) {
+                    Some(strings::EOL_IN_USE)
+                } else {
+                    missing(Problem::NoCode, strings::EOL_NUMBER_REQUIRED)
+                };
+                let label = ui.cursor().min;
+                widgets::section_label(ui, strings::RESERVED_CODE, code_problem);
+                if code_problem.is_some() {
+                    reveal_rect(ui, Rect::from_min_size(label, vec2(1.0, 40.0)));
+                }
+                if has(Problem::CodeTaken) {
+                    let size = vec2(ui.available_width().min(280.0), theme::TOUCH_MIN);
+                    if widgets::button(
+                        ui,
+                        size,
+                        ButtonKind::Secondary,
+                        None,
+                        strings::OPEN_COMPETITOR,
+                        theme::CHROME_SCALE,
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::Open(code.trim().to_owned()));
+                    }
+                }
+                if free.is_empty() {
+                    caption(ui, strings::NO_RESERVED_CODES, color::INK_700);
+                } else {
+                    // Two rows of codes and a sliver of the third, so it shows that it scrolls.
+                    let chip_row = theme::control_height(s) - GAP + GAP;
+                    ScrollArea::vertical()
+                        .id_salt("codes")
+                        .max_height(2.4 * chip_row)
+                        .scroll_source(ScrollSource::ALL)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for reserved in &free {
+                                    if widgets::chip(ui, s, None, reserved, code == *reserved)
+                                        .clicked()
+                                    {
+                                        edits.push(Edit::Code((*reserved).to_owned()));
+                                    }
+                                }
+                            });
+                        });
+                }
+                let manual = if free.contains(&code) { "" } else { code };
+                let response = number_field(
+                    ui,
+                    s,
+                    strings::MANUAL_EOL,
+                    manual,
+                    strings::MANUAL_EOL,
+                    field == Some(Field::Code),
+                    has(Problem::CodeTaken),
+                );
+                if field == Some(Field::Code) {
+                    reveal_rect(ui, response.rect);
+                }
+                if response.clicked() {
+                    edits.push(Edit::Activate(Field::Code));
+                }
+
+                ui.add_space(SECTION_GAP - GAP);
+                widgets::section_label(ui, strings::GENDER, None);
+                gender_buttons(ui, s, view.gender, &mut edits);
+
+                ui.add_space(SECTION_GAP - GAP);
+                let bad = field == Some(Field::BirthYear) && *typed_invalid;
+                widgets::section_label(
+                    ui,
+                    strings::BIRTH_YEAR,
+                    bad.then_some(strings::BIRTH_YEAR_INVALID),
+                );
+                let year = view
+                    .birth
+                    .map(|birth| birth.year().to_string())
+                    .unwrap_or_default();
+                let active = field == Some(Field::BirthYear);
+                let shown = if active {
+                    typed.as_str()
+                } else {
+                    year.as_str()
+                };
+                let response = number_field(ui, s, strings::BIRTH_YEAR, shown, "AAAA", active, bad);
+                if active {
+                    reveal_rect(ui, response.rect);
+                }
+                if response.clicked() {
+                    edits.push(Edit::Activate(Field::BirthYear));
+                }
+                ui.add_space(SECTION_GAP - GAP);
+            } else if *fixing {
+                // Corrections: gender and birth date, even when values exist.
+                let data_missing = view.gender.is_none() || view.birth.is_none();
+                let known = view.competitor.as_ref().map(|row| (row.gender, row.birth));
+                let corrected = known.is_some_and(|known| known != (view.gender, view.birth));
+                let fill = if data_missing {
+                    theme::tint(color::WARN, 0.3)
+                } else {
+                    color::SURFACE_ALT
+                };
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(RADIUS)
+                    .inner_margin(GAP)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if data_missing {
+                            caption(ui, strings::DATA_MISSING, color::WARN_INK);
+                        }
+                        widgets::section_label(ui, strings::GENDER, None);
+                        gender_buttons(ui, s, view.gender, &mut edits);
+                        let bad = field == Some(Field::BirthDate) && *typed_invalid;
+                        widgets::section_label(
+                            ui,
+                            strings::DOB,
+                            bad.then_some(strings::DOB_INVALID),
+                        );
+                        let active = field == Some(Field::BirthDate);
+                        let shown = if active {
+                            dotted(typed)
+                        } else {
+                            view.birth.map(birth_text).unwrap_or_default()
+                        };
+                        let response = number_field(
+                            ui,
+                            s,
+                            strings::DOB,
+                            &shown,
+                            strings::DOB_FORMAT_HINT,
+                            active,
+                            bad,
+                        );
+                        if active {
+                            reveal_rect(ui, response.rect);
+                        }
+                        if response.clicked() {
+                            edits.push(Edit::Activate(Field::BirthDate));
+                        }
+                        if corrected {
+                            let note = format!(
+                                "{} · {}",
+                                strings::CORRECTED_TAG,
+                                strings::CORRECTION_NOTE
+                            );
+                            caption(ui, &note, color::INK_700);
+                        }
+                    });
+                ui.add_space(SECTION_GAP - GAP);
+            }
+
+            let label = ui.cursor().min;
+            let no_course = missing(Problem::NoCourse, strings::COURSE_REQUIRED);
+            widgets::section_label(ui, strings::COURSE, no_course);
+            if no_course.is_some() {
+                reveal_rect(ui, Rect::from_min_size(label, vec2(1.0, 40.0)));
+            }
+            if view.courses.is_empty() {
+                caption(ui, strings::NO_COURSES, color::INK_700);
+            }
+            let chosen = match &view.course {
+                Some(CourseChoice::Course(id)) => {
+                    view.courses.iter().position(|course| course.id == *id)
+                }
+                Some(CourseChoice::Undecided) => Some(view.courses.len()),
+                None => None,
+            };
+            let lengths: Vec<Option<String>> = view
+                .courses
+                .iter()
+                .map(|course| course.length_m.map(strings::km))
+                .collect();
+            let preferred = view.preferred_course.map(|course| course.id.as_str());
+            let mut options: Vec<CourseOption<'_>> =
+                (view.courses.iter().zip(&lengths).enumerate())
+                    .map(|(at, (course, length))| CourseOption {
+                        name: &course.name,
+                        length: length.as_deref(),
+                        preferred: preferred == Some(course.id.as_str()),
+                        // M2: a map preference fixes the course; the others cannot be chosen.
+                        locked: view.course_locked && chosen != Some(at),
+                    })
+                    .collect();
+            options.push(CourseOption {
+                name: strings::COURSE_UNDECIDED,
+                length: None,
+                preferred: false,
+                locked: view.course_locked && chosen != Some(view.courses.len()),
+            });
+            let mut selected = chosen;
+            if widgets::course_grid(ui, s, &options, &mut selected)
+                && let Some(at) = selected
+            {
+                let course = view
+                    .courses
+                    .get(at)
+                    .map_or(CourseChoice::Undecided, |course| {
+                        CourseChoice::Course(course.id.clone())
+                    });
+                edits.push(Edit::Course(course));
+            }
+            if view.course_locked {
+                caption(ui, strings::COURSE_LOCKED, color::INK_700);
+            }
+
+            ui.add_space(SECTION_GAP - GAP);
+            let label = ui.cursor().min;
+            let no_group = missing(Problem::NoGroup, strings::COMPETITION_GROUP_REQUIRED);
+            widgets::section_label(ui, strings::COMPETITION_GROUP, no_group);
+            if no_group.is_some() {
+                reveal_rect(ui, Rect::from_min_size(label, vec2(1.0, 40.0)));
+            }
+            if view.groups.is_empty() {
+                caption(ui, strings::NO_GROUPS, color::INK_700);
+            }
+            ui.horizontal_wrapped(|ui| {
+                for group in &view.groups {
+                    let selected = view.group.is_some_and(|chosen| chosen.id == group.id);
+                    if widgets::chip(ui, s, None, &group.name, selected).clicked() && !selected {
+                        edits.push(Edit::Group(group.id.clone()));
+                    }
+                }
+            });
+
+            ui.add_space(SECTION_GAP - GAP);
+            widgets::section_label(ui, strings::PAYMENT_METHOD, None);
+            let labels: Vec<&str> = PaymentMethod::ALL
+                .iter()
+                .map(|method| method_label(*method))
+                .collect();
+            let mut method = PaymentMethod::ALL
+                .iter()
+                .position(|method| *method == view.method);
+            if widgets::segmented(ui, s, &labels, &mut method)
+                && let Some(at) = method
+            {
+                edits.push(Edit::Method(PaymentMethod::ALL[at]));
+            }
+            if view.method == PaymentMethod::Other {
+                payer_line(ui, s, &view, env.model, &mut edits);
+            }
+
+            if view.existing.is_some() {
+                ui.add_space(SECTION_GAP - GAP);
+                let size = vec2(ui.available_width(), theme::control_height(s));
+                if widgets::button(
+                    ui,
+                    size,
+                    ButtonKind::Danger,
+                    Some(Icon::Trash),
+                    strings::REMOVE_REGISTRATION,
+                    s.min(1.75),
+                )
+                .clicked()
+                {
+                    action = Some(Action::Remove);
+                }
+            }
+            ui.add_space(GAP);
+        });
+        content_height = head_height + body.content_size.y;
+    });
+
+    let close_rect = Rect::from_min_size(
+        pos2(rect.right() - 60.0, rect.top() + 4.0),
+        Vec2::splat(56.0),
+    );
+    if widgets::icon_button(ui, close_rect, Icon::Close, strings::CLOSE, color::INK_700).clicked() {
+        action = Some(Action::Close);
+    }
+
+    if let Some(text) = banner_text {
+        // Red and in the way, until the next try.
+        let painter = ui.painter_at(banner);
+        painter.rect_filled(banner, 0, color::DANGER);
+        painter.galley(banner.min + vec2(PAD, GAP), text, Color32::WHITE);
+    }
+
+    price(ui, price_row, s, &view, field, typed, &mut edits);
+
+    region(ui, "panel-footer", footer, |ui| {
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top() + 0.5,
+            Stroke::new(1.0, color::LINE),
+        );
+        if let Some(date) = &env.wrong_date {
+            let at = pos2(footer.right() - PAD, footer.top() + 6.0 + note_height / 2.0);
+            let note = strings::wrong_date_save_note(date);
+            ui.painter().text(
+                at,
+                Align2::RIGHT_CENTER,
+                note,
+                semibold(theme::CAPTION_FONT),
+                color::WARN_INK,
+            );
+        }
+        let buttons = Rect::from_min_max(
+            pos2(footer.left() + PAD, footer.bottom() - PANEL_FOOTER + GAP),
+            footer.max - vec2(PAD, GAP),
+        );
+        region(ui, "buttons", buttons, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                let save_width = ((buttons.width() - GAP) * 0.62).round();
+                let size = vec2(buttons.width() - GAP - save_width, theme::SAVE_HEIGHT);
+                let cancel = widgets::button(
+                    ui,
+                    size,
+                    ButtonKind::Secondary,
+                    None,
+                    strings::CANCEL,
+                    s.min(1.75),
+                );
+                if cancel.clicked() && !saving {
+                    action = Some(Action::Close);
+                }
+                let kind = if env.wrong_date.is_some() {
+                    ButtonKind::Warn
+                } else {
+                    ButtonKind::Primary
+                };
+                let label = match view.paid {
+                    _ if saving => strings::SAVING.to_owned(),
+                    Some(cents) => strings::save_with_amount(&strings::eur(cents)),
+                    None => strings::SAVE.to_owned(),
+                };
+                let size = vec2(save_width, theme::SAVE_HEIGHT);
+                if saving {
+                    ui.multiply_opacity(0.5);
+                }
+                if widgets::button(ui, size, kind, None, &label, s.min(1.75)).clicked() && !saving {
+                    action = Some(Action::Save);
+                }
+            });
+        });
+    });
+
+    // Portrait: the sheet is as tall as its content; known one frame late.
+    let wanted = (content_height + pinned).round();
+    if !env.landscape && (wanted - *sheet_height).abs() > 0.5 {
+        *sheet_height = wanted;
+        ui.ctx().request_repaint();
+    }
+
+    let new_without_birth = view.is_new && view.birth.is_none();
+    if saving {
+        // Nothing changes under a save that is on its way to the disk.
+        edits.clear();
+        action = None;
+    }
+    if !edits.is_empty() {
+        ui.ctx().request_repaint();
+    }
+    for edit in edits {
+        panel.apply(edit, new_without_birth);
+    }
+    action
+}
+
+fn gender_buttons(ui: &mut Ui, s: f32, gender: Option<Gender>, edits: &mut Vec<Edit>) {
+    let mut selected = gender.map(|gender| {
+        Gender::ALL
+            .iter()
+            .position(|known| *known == gender)
+            .unwrap_or(0)
+    });
+    if widgets::segmented(ui, s, &[strings::MALE, strings::FEMALE], &mut selected)
+        && let Some(at) = selected
+    {
+        edits.push(Edit::Gender(Gender::ALL[at]));
+    }
+}
+
+/// With "Muu": who pays. The covering groups (the cheapest is preselected), or,
+/// for someone no group covers, any group picked by hand.
+fn payer_line(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut Vec<Edit>) {
+    let payer = view.payer.map(|group| group.id.as_str());
+    let swatch =
+        |group: &or_core::PaymentGroup| Some(group.color.map_or(color::LINE_STRONG, color32));
+    let note = |ui: &mut Ui, text: &str| {
+        ui.label(
+            egui::RichText::new(text)
+                .font(regular(theme::secondary_size(s)))
+                .color(color::INK_700),
+        );
+    };
+    if !view.candidates.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(strings::paying_group(""))
+                    .font(regular(theme::content_size(s))),
+            );
+            for group in view
+                .candidates
+                .iter()
+                .filter_map(|candidate| model.payment_group(&candidate.group_id))
+            {
+                if view.candidates.len() == 1 {
+                    widgets::badge(ui, s, swatch(group), None, &group.name);
+                } else if widgets::chip(
+                    ui,
+                    s,
+                    swatch(group),
+                    &group.name,
+                    payer == Some(group.id.as_str()),
+                )
+                .clicked()
+                {
+                    edits.push(Edit::Payer(Some(group.id.clone())));
+                }
+            }
+            if let Some(left) = view.vouchers_left {
+                note(ui, &strings::vouchers_left(left));
+            }
+        });
+    } else if !view.pickable.is_empty() {
+        ui.add_space(GAP);
+        widgets::section_label(ui, strings::PAYMENT_GROUP, None);
+        ui.horizontal_wrapped(|ui| {
+            for group in &view.pickable {
+                let selected = payer == Some(group.id.as_str());
+                if widgets::chip(ui, s, swatch(group), &group.name, selected).clicked() {
+                    edits.push(Edit::Payer((!selected).then(|| group.id.clone())));
+                }
+            }
+        });
+        match view.payer {
+            // Recorded as paid by the group without a voucher; an admin settles it.
+            Some(group) if group.uses_vouchers => note(ui, strings::NO_VOUCHER),
+            Some(_) => note(ui, strings::ADD_TO_GROUP_HINT),
+            None => {}
+        }
+    }
+}
+
+/// The pinned price row: full price (or "restore" after a typed amount) at the
+/// left, the amount to pay at the right. Tapping the amount opens the pad.
+fn price(
+    ui: &mut Ui,
+    row: Rect,
+    s: f32,
+    view: &DraftView<'_>,
+    field: Option<Field>,
+    typed: &str,
+    edits: &mut Vec<Edit>,
+) {
+    let rect = row.shrink2(vec2(PAD, 0.0));
+    let f = theme::content_size(s);
+    let small = theme::secondary_size(s);
+    let y = rect.center().y;
+    let editing = field == Some(Field::Amount);
+    let bad = view.problems.contains(&Problem::BadAmount);
+    ui.painter().hline(
+        row.x_range(),
+        row.top() + 0.5,
+        Stroke::new(1.0, color::LINE),
+    );
+
+    // Right: `Tasuda 2,00 € ✎`.
+    let amount = match (editing, view.paid_text, view.paid) {
+        (true, _, _) if !typed.is_empty() => typed.to_owned(),
+        (_, Some(text), None) => text.to_owned(),
+        (_, _, Some(cents)) => strings::eur(cents).trim_end_matches(" €").to_owned(),
+        _ => "–".to_owned(),
+    };
+    let ink = match (bad, editing && typed.is_empty()) {
+        (true, _) => color::DANGER,
+        (false, true) => color::INK_500,
+        (false, false) => color::INK_900,
+    };
+    let label = format!("{} {amount} €", strings::TO_PAY);
+    let galley = ui.painter().layout_no_wrap(label.clone(), semibold(f), ink);
+    let pencil = f * 0.9;
+    let box_rect = Rect::from_min_max(
+        pos2(
+            rect.right() - galley.size().x - pencil - 3.0 * GAP,
+            rect.top() + 4.0,
+        ),
+        pos2(rect.right(), rect.bottom() - 4.0),
+    );
+    let response = region(ui, "amount", box_rect, |ui| {
+        widgets::tap_target(ui, box_rect, Sense::click())
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if view.quote.is_some() && response.clicked() {
+        edits.push(Edit::Activate(Field::Amount));
+    }
+    let painter = ui.painter().clone();
+    if editing || bad {
+        let outline = if bad { color::DANGER } else { color::ACCENT };
+        painter.rect(
+            box_rect,
+            RADIUS,
+            color::SURFACE,
+            Stroke::new(2.0, outline),
+            StrokeKind::Inside,
+        );
+    } else if response.is_pointer_button_down_on() {
+        painter.rect_filled(box_rect, RADIUS, theme::pressed(color::SURFACE));
+    }
+    let text_left = box_rect.left() + GAP;
+    painter.galley(pos2(text_left, y - galley.size().y / 2.0), galley, ink);
+    icons::paint(
+        &painter,
+        Icon::Pencil,
+        pos2(box_rect.right() - GAP - pencil / 2.0, y),
+        pencil,
+        color::ACCENT,
+    );
+
+    // Left: the full price, struck through when less is collected. After a
+    // typed amount: the way back to the default.
+    let left = Rect::from_min_max(rect.min, pos2(box_rect.left() - GAP, rect.bottom()));
+    if let (Some(_), Some(default)) = (view.paid_text, view.default_paid) {
+        let label = strings::reset_amount(&strings::eur(default));
+        let size = vec2(left.width().min(220.0), left.height() - 8.0);
+        let button = Rect::from_min_size(pos2(left.left(), y - size.y / 2.0), size);
+        let reset = region(ui, "reset", button, |ui| {
+            widgets::button(
+                ui,
+                size,
+                ButtonKind::Secondary,
+                Some(Icon::Undo),
+                &label,
+                (s * 0.8).max(1.0),
+            )
+            .clicked()
+        });
+        if reset {
+            edits.push(Edit::ResetPaid);
+        }
+    } else if let Some(quote) = &view.quote {
+        let lower = view.paid.is_some_and(|paid| paid < quote.full_cents);
+        let format = TextFormat {
+            strikethrough: if lower {
+                Stroke::new(1.5, color::INK_700)
+            } else {
+                Stroke::NONE
+            },
+            ..TextFormat::simple(regular(small), color::INK_700)
+        };
+        let amount = strings::eur(quote.full_cents);
+        let full = format!("{} {amount}", strings::FULL_PRICE);
+        // Large text: the number alone, or nothing, rather than a cut-off label.
+        let fits = [full, amount]
+            .into_iter()
+            .map(|text| painter.layout_job(LayoutJob::single_section(text, format.clone())))
+            .find(|galley| galley.size().x <= left.width());
+        if let Some(galley) = fits {
+            painter.galley(
+                pos2(left.left(), y - galley.size().y / 2.0),
+                galley,
+                color::INK_700,
+            );
+        }
+    }
+    if bad {
+        painter.text(
+            pos2(box_rect.right(), rect.top() + 2.0),
+            Align2::RIGHT_BOTTOM,
+            strings::AMOUNT_INVALID,
+            semibold(theme::LABEL_FONT),
+            color::DANGER,
+        );
+    }
+}

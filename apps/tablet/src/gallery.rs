@@ -921,7 +921,7 @@ impl Gallery {
     fn widgets_page(&mut self, ui: &mut Ui) {
         let screen = ui.max_rect();
         let (header, body) = screen.split_top_bottom_at_y(screen.top() + 56.0);
-        if widgets::page_header(ui, header, strings::SETTINGS) {
+        if widgets::page_header(ui, header, strings::SETTINGS, true) {
             self.page = Page::Main;
         }
         region(ui, "catalogue", body, |ui| {
@@ -1271,7 +1271,7 @@ impl Gallery {
         let screen = ui.max_rect();
         let (header, rest) = screen.split_top_bottom_at_y(screen.top() + 56.0);
         let (tabs, body) = rest.split_top_bottom_at_y(rest.top() + 56.0);
-        if widgets::page_header(ui, header, strings::INFO_PAGES) {
+        if widgets::page_header(ui, header, strings::INFO_PAGES, true) {
             self.page = Page::Main;
         }
         ui.painter().rect_filled(rest, 0, color::SURFACE);
@@ -1332,109 +1332,6 @@ fn title_case(prefix: &str) -> String {
     })
 }
 
-/// One line of recents: time, name, course, amount.
-fn recents_line(ui: &Ui, rect: Rect, s: f32, entry: (&str, &str, &str, i64), tinted: bool) {
-    let size = theme::secondary_size(s).min(26.0);
-    let painter = ui.painter();
-    if tinted {
-        painter.rect_filled(rect, 0, color::PRIMARY_TINT);
-    }
-    let (time, name, course, cents) = entry;
-    let y = rect.center().y;
-    let time_width = painter
-        .layout_no_wrap("00:00".to_owned(), regular(size), color::INK_500)
-        .size()
-        .x;
-    painter.text(
-        pos2(rect.left() + PAD, y),
-        Align2::LEFT_CENTER,
-        time,
-        regular(size),
-        color::INK_500,
-    );
-    painter.text(
-        pos2(rect.left() + PAD + time_width + 12.0, y),
-        Align2::LEFT_CENTER,
-        name,
-        semibold(size),
-        color::INK_900,
-    );
-    let amount = painter.text(
-        pos2(rect.right() - PAD, y),
-        Align2::RIGHT_CENTER,
-        strings::eur(cents),
-        regular(size),
-        color::INK_900,
-    );
-    painter.text(
-        pos2(amount.left() - 2.0 * PAD, y),
-        Align2::RIGHT_CENTER,
-        course,
-        semibold(size),
-        color::INK_900,
-    );
-}
-
-fn subtotal_line(ui: &Ui, rect: Rect, s: f32, count: usize, cents: i64) {
-    let size = (theme::secondary_size(s) * 0.9).clamp(14.0, 22.0);
-    let painter = ui.painter();
-    let y = rect.center().y;
-    let amount = painter.text(
-        pos2(rect.right() - PAD, y),
-        Align2::RIGHT_CENTER,
-        strings::eur(cents),
-        semibold(size),
-        color::INK_700,
-    );
-    let label = painter.text(
-        pos2(amount.left() - 12.0, y),
-        Align2::RIGHT_CENTER,
-        strings::last_n(count),
-        regular(size),
-        color::INK_700,
-    );
-    painter.hline(
-        rect.left() + PAD..=label.left() - 12.0,
-        y,
-        Stroke::new(1.0, color::LINE),
-    );
-}
-
-fn recents_header(ui: &mut Ui, rect: Rect, chevron: Option<Icon>) -> bool {
-    let response = widgets::tap_target(ui, rect, Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, strings::SEE_ALL));
-    let painter = ui.painter();
-    let y = rect.center().y;
-    let title = strings::recent_registrations(37);
-    painter.text(
-        pos2(rect.left() + PAD, y),
-        Align2::LEFT_CENTER,
-        title,
-        semibold(theme::CAPTION_FONT),
-        color::INK_700,
-    );
-    let mut right = rect.right() - PAD;
-    if let Some(icon) = chevron {
-        icons::paint(painter, icon, pos2(right - 10.0, y), 20.0, color::INK_700);
-        right -= 20.0 + PAD;
-    }
-    icons::paint(
-        painter,
-        Icon::ChevronRight,
-        pos2(right - 8.0, y),
-        16.0,
-        color::ACCENT,
-    );
-    painter.text(
-        pos2(right - 18.0, y),
-        Align2::RIGHT_CENTER,
-        strings::SEE_ALL,
-        semibold(theme::CAPTION_FONT),
-        color::ACCENT,
-    );
-    response.clicked()
-}
-
 /// Landscape: recents fill the right column, running totals as receipt-style lines.
 fn recents_column(ui: &mut Ui, rect: Rect, s: f32) {
     ui.painter().rect_filled(rect, 0, color::SURFACE);
@@ -1444,7 +1341,7 @@ fn recents_column(ui: &mut Ui, rect: Rect, s: f32) {
         Stroke::new(1.0, color::LINE),
     );
     let (header, _) = rect.split_top_bottom_at_y(rect.top() + 64.0);
-    recents_header(ui, header, None);
+    widgets::recents_header(ui, header, 37, None);
     ui.painter().hline(
         rect.x_range(),
         header.bottom() - 0.5,
@@ -1457,11 +1354,11 @@ fn recents_column(ui: &mut Ui, rect: Rect, s: f32) {
         Rect::from_min_max(pos2(rect.left() + 1.0, y), pos2(rect.right(), y + height))
     };
     for (index, entry) in RECENTS.iter().enumerate() {
-        recents_line(ui, line(y, RECENTS_ROW), s, *entry, index == 0);
+        widgets::recents_line(ui, line(y, RECENTS_ROW), s, *entry, index == 0);
         y += RECENTS_ROW;
         total += entry.3;
         if (1..4).contains(&index) {
-            subtotal_line(ui, line(y, 32.0), s, index + 1, total);
+            widgets::subtotal_line(ui, line(y, 32.0), s, index + 1, total);
             y += 32.0;
         }
     }
@@ -1511,7 +1408,7 @@ fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
         return response.clicked();
     }
     let (header, _) = rect.split_top_bottom_at_y(rect.top() + RECENTS_HEADER);
-    let tapped = recents_header(ui, header, Some(Icon::ChevronDown));
+    let tapped = widgets::recents_header(ui, header, 37, Some(Icon::ChevronDown));
     let mut total = 0;
     for (index, entry) in RECENTS.iter().take(4).enumerate() {
         let y = header.bottom() + index as f32 * RECENTS_ROW;
@@ -1521,10 +1418,10 @@ fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
         if index == 0 {
             ui.painter().rect_filled(line, 0, color::PRIMARY_TINT);
         }
-        recents_line(ui, entry_rect, s, *entry, false);
+        widgets::recents_line(ui, entry_rect, s, *entry, false);
         total += entry.3;
         if index > 0 {
-            subtotal_line(ui, total_rect, s, index + 1, total);
+            widgets::subtotal_line(ui, total_rect, s, index + 1, total);
         }
     }
     tapped

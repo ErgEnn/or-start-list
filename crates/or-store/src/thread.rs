@@ -20,12 +20,13 @@ const CHUNK: usize = 500;
 pub enum StoreEvent {
     /// Once, at start: the model built from the database.
     Loaded { model: Box<Model>, settings: Settings },
-    /// The save is durable (database and journal). Apply the changes to the model.
+    /// The save is committed in the database. Apply the changes to the model.
     Saved { token: u64, changes: Vec<Change> },
-    /// The save is not done. If the database did take it and only the journal
-    /// copy failed, a `Changes` with its rows follows, so the model still
-    /// matches the database.
+    /// Nothing was saved.
     SaveFailed { token: u64, error: String },
+    /// Follows a `Saved` whose events did not reach the journal, the second
+    /// copy. They are written with the next save, or at the next start.
+    JournalFailed(String),
     /// Rows changed by a download; at most 500 per message.
     Changes(Vec<Change>),
     SettingsChanged(Settings),
@@ -173,10 +174,12 @@ fn run(data_dir: PathBuf, inbox: Receiver<Command>, sink: impl Fn(StoreEvent)) {
 
 fn append(store: &mut Store, sink: &impl Fn(StoreEvent), token: u64, at_ms: i64, events: Vec<LocalEvent>) {
     match store.append(at_ms, events) {
-        Ok((changes, Ok(()))) => sink(StoreEvent::Saved { token, changes }),
-        Ok((changes, Err(error))) => {
-            sink(StoreEvent::SaveFailed { token, error: format!("journal: {error}") });
-            sink(StoreEvent::Changes(changes));
+        Ok((changes, journaled)) => {
+            sink(StoreEvent::Saved { token, changes });
+            if let Err(error) = journaled {
+                log::error!("journal: {error}");
+                sink(StoreEvent::JournalFailed(error.to_string()));
+            }
         }
         Err(error) => sink(StoreEvent::SaveFailed { token, error: error.to_string() }),
     }

@@ -118,6 +118,21 @@ pub const CONNECT_FAILED: &str =
     "Ühendamine ebaõnnestus. Kontrolli aadressi, koodi ja võrguühendust.";
 pub const DOWNLOAD_FAILED: &str = "Allalaadimine katkes.";
 
+pub const LOADING: &str = "Laadin…";
+pub const CANNOT_START: &str = "Rakendust ei saa käivitada";
+pub const ALREADY_RUNNING: &str = "Rakendus juba töötab.";
+pub const STORE_STOPPED: &str = "Salvestamine on peatunud. Sulge rakendus ja ava see uuesti.";
+/// Shown with [`FAILED_SAVE_RETRY`] when the store could not record a save.
+pub const NOT_SAVED: &str = "EI SALVESTATUD";
+pub const SAVING: &str = "Salvestan…";
+pub const AMOUNT_INVALID: &str = "Vigane summa";
+pub const BIRTH_YEAR_INVALID: &str = "Vigane sünniaasta";
+/// A competitor added at the desk: the register has not named them yet.
+pub const UNNAMED: &str = "Nimeta võistleja";
+pub const COURSE_UNDECIDED: &str = "?";
+pub const COURSE_LOCKED: &str = "Rada on kaardieelistuse järgi lukus.";
+pub const NO_GROUPS: &str = "Sobivat võistlusgruppi pole. Kontrolli sugu ja sünniaega.";
+
 pub fn list_count(count: usize) -> String {
     format!("Nimekirjas: {count}")
 }
@@ -151,7 +166,7 @@ pub fn paying_group(group: &str) -> String {
 }
 
 /// Shown next to the paying group in the registration panel.
-pub fn vouchers_left(count: u32) -> String {
+pub fn vouchers_left(count: usize) -> String {
     format!("Vautšereid alles: {count}")
 }
 
@@ -211,6 +226,16 @@ pub fn downloading_directory(done: usize, total: usize) -> String {
     format!("Laadin võistlejaid… {} / {}", grouped(done), grouped(total))
 }
 
+/// `19.12.2026`.
+pub fn date(year: i16, month: u8, day: u8) -> String {
+    format!("{day:02}.{month:02}.{year}")
+}
+
+/// A course length: `2,1 km`.
+pub fn km(metres: u32) -> String {
+    format!("{},{} km", metres / 1000, metres % 1000 / 100)
+}
+
 /// Money the Estonian way: `5,00 €`, `1 234,50 €`.
 pub fn eur(cents: i64) -> String {
     let sign = if cents < 0 { "−" } else { "" };
@@ -245,6 +270,10 @@ mod tests {
         assert_eq!(eur(5), "0,05 €");
         assert_eq!(eur(123_450), "1\u{a0}234,50 €");
         assert_eq!(eur(-250), "−2,50 €");
+        assert_eq!(
+            (date(2026, 3, 5), km(2140), km(800)),
+            ("05.03.2026".into(), "2,1 km".into(), "0,8 km".into())
+        );
         assert_eq!(
             downloading_directory(23_400, 50_000),
             "Laadin võistlejaid… 23\u{a0}400 / 50\u{a0}000"

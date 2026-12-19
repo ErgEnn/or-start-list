@@ -303,6 +303,26 @@ fn a_journal_that_fell_behind_is_refilled() {
     assert_eq!(journal_lines(desk.dir.path()), lines);
 }
 
+#[test]
+fn a_save_the_journal_refused_is_journaled_with_the_next_one() {
+    let mut desk = desk_at_event();
+    desk.append(vec![saved("1", 100)]);
+    // A handle that cannot write stands in for a locked file or a full disk.
+    let read_only = std::fs::File::open(desk.path(JOURNAL_FILE)).unwrap();
+    let writable = std::mem::replace(desk.store.journal_file(), read_only);
+    let (changes, journaled) = desk.store.append(1000, vec![saved("2", 200)]).unwrap();
+    assert!(journaled.is_err());
+    assert!(!changes.is_empty());
+    assert_eq!(desk.state().head_seq, 2);
+    assert_eq!(journal_lines(desk.dir.path()).len(), 1);
+
+    *desk.store.journal_file() = writable;
+    desk.append(vec![saved("3", 300)]);
+    let journal: Vec<Envelope> = journal_lines(desk.dir.path()).iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(journal, desk.log());
+    assert_eq!(journal.len(), 3);
+}
+
 // ---- damaged or foreign database ----
 
 #[test]
