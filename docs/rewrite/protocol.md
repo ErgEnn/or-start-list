@@ -221,9 +221,11 @@ A `200` whose body does not parse as the expected response (a captive Wi-Fi logi
 Sync runs only while the app is running. One sync thread; one request at a time; the UI never waits for it.
 
 - **Triggers:** app start; 300 ms after a local save; every 30 seconds while idle; the "Sync now" button.
-- **Order:** upload first. Then, for each lane whose `heads` value in the upload response is above the tablet's cursor, download pages: `core`, then `registrations`, then `directory`. Before each page, upload again if anything is waiting.
+- **Order:** upload first. Then, for each lane whose `heads` value in the upload response differs from the tablet's cursor, download pages: `core`, then `registrations`, then `directory`. Before each page, upload again if anything is waiting. A cursor *above* the head is presented too, so the portal can answer with a new `epoch` (5.4). Once after every app start and every feed reset each lane is read to its end even when it is not behind, so that an empty lane completes.
 - **Upload batch:** starts at 50 events, halves after a timeout (down to 1), doubles after a success (up to 200).
 - **Failure:** wait 2, 4, 8 … up to 60 seconds between attempts. A local save or "Sync now" retries at once (but not more than once per 2 seconds).
-- **Timeouts:** name lookup 5 s, connect 10 s, sending 10 s, waiting for the response 20 s, reading the body 30 s, 60 s overall. Never without a timeout.
+- **Timeouts:** name lookup 5 s, connect 10 s, sending 10 s, waiting for the response 20 s, reading the body 30 s, 60 s overall. Never without a timeout. A response larger than 8 MiB is dropped and counts as a timeout.
+- **Stopped states:** after `401` or `426` the tablet makes no attempts on its own; "Sync now" makes exactly one. `429` waits for `Retry-After` (whole seconds, at most 300). A status without the matching error body (a proxy's page) counts as no connection.
+- **Pairing again** sets the acknowledged position to 0: the whole log is offered to the portal the tablet is now paired with, which skips what it already holds.
 
 With a steady connection a registration reaches the portal well under a second after it is saved. Without one, registrations wait in the local log and upload, in order, when the connection returns.

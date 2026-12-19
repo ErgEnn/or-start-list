@@ -55,7 +55,9 @@ Threads talk through channels. No lock is shared with the UI thread.
 5. Only now does it tell the UI "saved". The UI applies the same changes to its in-memory model and closes the panel.
 6. It wakes the sync thread, which uploads if the portal is reachable. If not, the events wait.
 
-If step 3 or 4 fails (disk full, for example) the panel stays open with a clear "NOT SAVED" message.
+If step 3 fails (disk full, for example) the panel stays open with a clear "NOT SAVED" message.
+
+If only step 4 fails (the journal file is locked, say), the registration is in the database and counts as saved. The app shows a warning that the second copy is not being written, and the missed lines are written with the next save or at the next start.
 
 ### 3.3 Local files
 

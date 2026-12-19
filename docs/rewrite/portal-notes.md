@@ -46,3 +46,15 @@ Vitest with PGlite (an in-process PostgreSQL), so no database server is needed. 
 `competitors`, `competitor_corrections`, `events`, `courses`, `competition_groups`, `payment_groups`, `payment_group_members`, `vouchers`, `map_preferences`, `reserved_codes`, `info_pages`, `registrations`.
 
 Other tables: `admin_users`, `devices`, `device_streams`, `device_events`, `sync_meta`, `import_runs`, `audit_log`.
+
+## After restoring the database from a backup
+
+Tablets put back what the backup lacks by themselves: each keeps its whole event log, sees that the portal acknowledges less than before, and uploads the missing events again.
+
+What they cannot see is that the portal's own data went back in time. Right after the restore, before anyone edits anything in the portal, make every tablet download everything again:
+
+```sql
+update sync_meta set epoch = gen_random_uuid();
+```
+
+The same can be done on one tablet from its settings ("Laadi kõik uuesti").
