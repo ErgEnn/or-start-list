@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { gunzipSync, inflateSync } from "node:zlib";
-import { and, asc, desc, eq, gt, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { XMLParser } from "fast-xml-parser";
-import { withTransaction, db, type DbLike } from "@/lib/db";
-import { auditLog, sourceCompetitors } from "@/lib/db/schema";
+import { resolveAgreedCorrections } from "@/lib/corrections";
+import { writeTx, type Db } from "@/lib/db";
+import { competitors, importRuns } from "@/lib/db/schema";
 
 type UnknownMap = Record<string, unknown>;
 type TextLike = string | number | boolean;
@@ -42,43 +43,34 @@ type EolRoot = {
 };
 
 export type SourceCompetitorRow = {
-  competitorId: string;
-  eolNumber: string;
+  eolCode: string;
   firstName: string;
   lastName: string;
   gender?: "male" | "female";
   dob?: string;
   club?: string;
-  siCard?: string;
+  siCards?: string[];
 };
 
 export type SourceCompetitorImportTrigger = "manual" | "scheduled";
-type SourceCompetitorImportPayload = {
-  importedCount: number;
-  changedCount: number;
-  deletedCount: number;
-  latestRowVersion: number;
-  trigger: SourceCompetitorImportTrigger;
-};
 
 export type SourceCompetitorImportStatus = {
+  /** when the register was last checked successfully */
   importedAt: string | null;
-  trigger?: SourceCompetitorImportTrigger;
+};
+
+/** One of the register's two downloads. */
+export type SourceCompetitorFeed = {
+  /** "xml": everybody, with clubs and SI cards. "csv": names, gender and birth date only, cheap enough to poll. */
+  source: "xml" | "csv";
+  download: (fetchImpl: typeof fetch) => Promise<string>;
+  parse: (body: string) => SourceCompetitorRow[];
 };
 
 const DEFAULT_SOURCE_URL = "https://app.orienteerumine.ee/eteenused/xml_eolcodes.php?utf";
-const SOURCE_COMPETITOR_IMPORT_ACTION = "source_competitors.import";
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 export const SOURCE_COMPETITOR_URL = process.env.COMPETITOR_SOURCE_URL ?? DEFAULT_SOURCE_URL;
-
-let inFlightSourceCompetitorImport:
-  | Promise<
-      Awaited<ReturnType<typeof upsertSourceCompetitorImport>> & {
-        importedAt: string;
-        trigger: SourceCompetitorImportTrigger;
-      }
-    >
-  | null = null;
 
 function readText(value: unknown): string | undefined {
   if (typeof value === "string") {
@@ -176,14 +168,13 @@ function toSourceCompetitor(node: EolCompetitor): SourceCompetitorRow | null {
       : ({ PersonId: personOrId } as EolPerson);
   const personName = person.PersonName ?? {};
 
-  const competitorId = readText(person.PersonId);
+  const eolCode = readText(person.PersonId);
   const firstName = readText(Array.isArray(personName.Given) ? personName.Given[0] : personName.Given);
   const lastName = readText(personName.Family);
-  if (!competitorId || !firstName || !lastName) {
+  if (!eolCode || !firstName || !lastName) {
     return null;
   }
 
-  const eolNumber = competitorId;
   const gender =
     normalizeGender(readText(person.Sex)) ??
     normalizeGender(readText(person.Gender)) ??
@@ -204,36 +195,16 @@ function toSourceCompetitor(node: EolCompetitor): SourceCompetitorRow | null {
     .flatMap((ccard) => asArray(ccard.CCardId))
     .map((cardId) => readText(cardId))
     .filter((cardId): cardId is string => Boolean(cardId));
-  const siCard =
-    siCards.length > 0 ? [...new Set(siCards)].join(",") : undefined;
 
   return {
-    competitorId,
-    eolNumber,
+    eolCode,
     firstName,
     lastName,
     gender,
     dob,
     club,
-    siCard,
+    siCards: [...new Set(siCards)],
   };
-}
-
-function hashCompetitor(row: SourceCompetitorRow): string {
-  return createHash("sha256")
-    .update(
-      [
-        row.competitorId,
-        row.eolNumber,
-        row.firstName,
-        row.lastName,
-        row.gender ?? "",
-        row.dob ?? "",
-        row.club ?? "",
-        row.siCard ?? "",
-      ].join("|"),
-    )
-    .digest("hex");
 }
 
 function maybeGunzip(bytes: Buffer, headers: Headers) {
@@ -251,8 +222,8 @@ function maybeGunzip(bytes: Buffer, headers: Headers) {
   return bytes;
 }
 
-export async function downloadSourceCompetitorXml() {
-  const response = await fetch(SOURCE_COMPETITOR_URL, { cache: "no-store" });
+export async function downloadSourceCompetitorXml(fetchImpl: typeof fetch = fetch) {
+  const response = await fetchImpl(SOURCE_COMPETITOR_URL, { cache: "no-store", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`Failed to download source competitors XML: ${response.status}`);
   }
@@ -279,7 +250,7 @@ export function parseSourceCompetitorsXml(xml: string): SourceCompetitorRow[] {
   for (const node of nodes) {
     const row = toSourceCompetitor(node);
     if (row) {
-      deduped.set(row.eolNumber, row);
+      deduped.set(row.eolCode, row);
     }
   }
 
@@ -352,227 +323,145 @@ function decompressChunk(base64Payload: string): string {
   }
 }
 
-export async function upsertSourceCompetitorImport(
-  tx: DbLike,
-  incomingRows: SourceCompetitorRow[],
-): Promise<{
-  importedCount: number;
-  changedCount: number;
-  deletedCount: number;
-  latestRowVersion: number;
-}> {
-  const now = new Date();
-  const latestByEol = new Map<string, SourceCompetitorRow>();
-  for (const row of incomingRows) {
-    latestByEol.set(row.eolNumber, row);
-  }
+const OWNED_BY_CSV = ["firstName", "lastName", "gender", "birthDate"] as const;
+const OWNED_BY_XML = [...OWNED_BY_CSV, "club", "siCards"] as const;
 
-  // Compute a single next version for the entire import batch so all
-  // new/changed rows share the same version number.
-  const maxVersionResult = await tx
-    .select({ maxVersion: sql<number>`coalesce(max(${sourceCompetitors.version}), 0)` })
-    .from(sourceCompetitors);
-  const nextVersion = (maxVersionResult[0]?.maxVersion ?? 0) + 1;
-
-  const upserts = [...latestByEol.values()].map((row) => ({
-    competitorId: row.competitorId,
-    eolNumber: row.eolNumber,
-    firstName: row.firstName,
-    lastName: row.lastName,
-    gender: row.gender ?? null,
-    dob: row.dob ?? null,
-    club: row.club ?? null,
-    siCard: row.siCard ?? null,
-    payloadHash: hashCompetitor(row),
-    version: nextVersion,
-    createdAt: now,
-    updatedAt: now,
-  }));
-
-  let changedCount = 0;
-  if (upserts.length > 0) {
-    for (const batch of chunked(upserts, DB_BATCH_SIZE)) {
-      const changedRows = await tx
-        .insert(sourceCompetitors)
-        .values(batch)
-        .onConflictDoUpdate({
-          target: sourceCompetitors.eolNumber,
-          set: {
-            competitorId: sql`excluded.competitor_id`,
-            firstName: sql`excluded.first_name`,
-            lastName: sql`excluded.last_name`,
-            gender: sql`excluded.gender`,
-            dob: sql`excluded.dob`,
-            club: sql`excluded.club`,
-            siCard: sql`excluded.si_card`,
-            payloadHash: sql`excluded.payload_hash`,
-            version: nextVersion,
-            updatedAt: now,
-          },
-          setWhere: sql`${sourceCompetitors.payloadHash} <> excluded.payload_hash`,
-        })
-        .returning({ eolNumber: sourceCompetitors.eolNumber });
-      changedCount += changedRows.length;
-    }
-  }
-
-  const latestVersionResult = await tx
-    .select({ latestVersion: sql<number>`coalesce(max(${sourceCompetitors.version}), 0)` })
-    .from(sourceCompetitors);
-
-  return {
-    importedCount: upserts.length,
-    changedCount,
-    deletedCount: 0,
-    latestRowVersion: latestVersionResult[0]?.latestVersion ?? 0,
-  };
-}
-
-async function recordSourceCompetitorImport(
-  tx: DbLike,
-  payload: SourceCompetitorImportPayload,
-  importedAt: Date,
+/**
+ * Brings the directory in line with one download of the register and records the run in
+ * import_runs. Each feed compares and writes only the columns it owns, so a run that finds nothing
+ * new writes nothing and tablets download nothing. The differences are worked out before the
+ * write transaction is opened: it holds the portal-wide write lock.
+ */
+export async function runSourceCompetitorImport(
+  db: Db,
+  feed: SourceCompetitorFeed,
+  trigger: SourceCompetitorImportTrigger,
+  fetchImpl: typeof fetch = fetch,
 ) {
-  await tx.insert(auditLog).values({
-    actorType: payload.trigger === "scheduled" ? "system" : "admin",
-    actorId: payload.trigger === "scheduled" ? "source-competitor-cron" : "source-competitor-manual-import",
-    action: SOURCE_COMPETITOR_IMPORT_ACTION,
-    payload,
-    createdAt: importedAt,
-  });
-}
+  const run = { source: feed.source, trigger, startedAt: new Date() };
+  const record = async (result: Omit<typeof importRuns.$inferInsert, "source" | "trigger">) =>
+    (await db.insert(importRuns).values({ ...run, ...result, finishedAt: new Date() }).returning())[0];
 
-function readImportTrigger(value: unknown): SourceCompetitorImportTrigger | undefined {
-  return value === "manual" || value === "scheduled" ? value : undefined;
-}
+  try {
+    const body = await feed.download(fetchImpl);
+    const bodySha256 = createHash("sha256").update(body).digest("hex");
+    const [last] = await db
+      .select({ bodySha256: importRuns.bodySha256 })
+      .from(importRuns)
+      .where(and(eq(importRuns.source, feed.source), ne(importRuns.status, "failed")))
+      .orderBy(desc(importRuns.id))
+      .limit(1);
+    if (last?.bodySha256 === bodySha256) {
+      return await record({ status: "unchanged", bodySha256 });
+    }
 
-export async function getLatestSourceCompetitorImportStatus(): Promise<SourceCompetitorImportStatus> {
-  const rows = await db
-    .select({
-      importedAt: auditLog.createdAt,
-      payload: auditLog.payload,
-    })
-    .from(auditLog)
-    .where(eq(auditLog.action, SOURCE_COMPETITOR_IMPORT_ACTION))
-    .orderBy(desc(auditLog.createdAt))
-    .limit(1);
+    const full = feed.source === "xml";
+    const owned: readonly (typeof OWNED_BY_XML)[number][] = full ? OWNED_BY_XML : OWNED_BY_CSV;
+    const incoming = feed.parse(body).map((row) => ({
+      eolCode: row.eolCode,
+      firstName: row.firstName,
+      lastName: row.lastName,
+      gender: row.gender ?? null,
+      birthDate: row.dob ?? null,
+      ...(full ? { club: row.club ?? "", siCards: row.siCards ?? [] } : {}),
+    }));
+    if (incoming.length === 0) {
+      throw new Error("The register returned no competitors");
+    }
 
-  const latest = rows[0];
-  if (!latest?.importedAt) {
-    return { importedAt: null };
-  }
-
-  const payload = latest.payload as Record<string, unknown> | null;
-  return {
-    importedAt: latest.importedAt.toISOString(),
-    trigger: readImportTrigger(payload?.trigger),
-  };
-}
-
-export async function importSourceCompetitors(trigger: SourceCompetitorImportTrigger = "manual") {
-  if (inFlightSourceCompetitorImport) {
-    return inFlightSourceCompetitorImport;
-  }
-
-  const run = (async () => {
-    const xml = await downloadSourceCompetitorXml();
-    const rows = parseSourceCompetitorsXml(xml);
-    const importedAt = new Date();
-
-    const result = await withTransaction(async (tx) => {
-      const imported = await upsertSourceCompetitorImport(tx, rows);
-      await recordSourceCompetitorImport(
-        tx,
-        {
-          ...imported,
-          trigger,
-        },
-        importedAt,
-      );
-      return imported;
+    const existing = await db
+      .select({
+        eolCode: competitors.eolCode,
+        firstName: competitors.firstName,
+        lastName: competitors.lastName,
+        gender: competitors.gender,
+        birthDate: competitors.birthDate,
+        club: competitors.club,
+        siCards: competitors.siCards,
+        sourceFirstSeenAt: competitors.sourceFirstSeenAt,
+        deletedAt: competitors.deletedAt,
+      })
+      .from(competitors);
+    const byCode = new Map(existing.map((row) => [row.eolCode, row]));
+    // new, back in the register, added at a desk before the register had them, or different
+    const changed = incoming.filter((row) => {
+      const old = byCode.get(row.eolCode);
+      return !old || old.deletedAt || !old.sourceFirstSeenAt || owned.some((key) => String(old[key]) !== String(row[key]));
     });
 
-    return {
-      ...result,
-      importedAt: importedAt.toISOString(),
-      trigger,
-    };
-  })();
+    // Only the full list can say who has left the register. People added at a desk were never in it.
+    let missing: string[] = [];
+    if (full) {
+      const inRegister = existing.filter((row) => !row.deletedAt && row.sourceFirstSeenAt);
+      if (incoming.length >= inRegister.length * 0.9) {
+        const codes = new Set(incoming.map((row) => row.eolCode));
+        missing = inRegister.filter((row) => !codes.has(row.eolCode)).map((row) => row.eolCode);
+      } else {
+        // a download cut short must not empty the directory
+        console.warn(`Competitor import: ${incoming.length} people against ${inRegister.length} known; nobody is removed.`);
+      }
+    }
 
-  inFlightSourceCompetitorImport = run.finally(() => {
-    inFlightSourceCompetitorImport = null;
-  });
+    const excluded = (key: (typeof owned)[number]) => sql`excluded.${sql.identifier(competitors[key].name)}`;
+    const counts = await writeTx(async (tx) => {
+      const now = new Date();
+      let changedCount = 0;
+      for (const batch of chunked(changed, DB_BATCH_SIZE)) {
+        const written = await tx
+          .insert(competitors)
+          .values(batch.map((row) => ({ ...row, sourceFirstSeenAt: now })))
+          .onConflictDoUpdate({
+            target: competitors.eolCode,
+            set: {
+              ...Object.fromEntries(owned.map((key) => [key, excluded(key)])),
+              sourceFirstSeenAt: sql`coalesce(${competitors.sourceFirstSeenAt}, excluded.source_first_seen_at)`,
+              deletedAt: null,
+            },
+            // the row may have changed since it was compared
+            setWhere: sql`${competitors.deletedAt} is not null or ${competitors.sourceFirstSeenAt} is null or ${sql.join(
+              owned.map((key) => sql`${competitors[key]} is distinct from ${excluded(key)}`),
+              sql` or `,
+            )}`,
+          })
+          .returning({ eolCode: competitors.eolCode });
+        changedCount += written.length;
+      }
 
-  return inFlightSourceCompetitorImport;
+      let removedCount = 0;
+      for (const batch of chunked(missing, DB_BATCH_SIZE)) {
+        const removed = await tx
+          .update(competitors)
+          .set({ deletedAt: now })
+          .where(and(inArray(competitors.eolCode, batch), isNull(competitors.deletedAt), isNotNull(competitors.sourceFirstSeenAt)))
+          .returning({ eolCode: competitors.eolCode });
+        removedCount += removed.length;
+      }
+
+      return { changedCount, removedCount, correctionsResolved: await resolveAgreedCorrections(tx) };
+    });
+    return await record({ status: "ok", bodySha256, rowCount: incoming.length, ...counts });
+  } catch (error) {
+    // the run is on record even when the database is the thing that failed
+    await record({ status: "failed", error: String(error instanceof Error ? error.message : error).slice(0, 2000) }).catch(() => undefined);
+    throw error;
+  }
 }
 
-export async function getSourceCompetitorChanges(sinceRowVersion: number, limit?: number, afterCompetitorId = "") {
-  const latestVersionResult = await db
-    .select({ latestVersion: sql<number>`coalesce(max(${sourceCompetitors.version}), 0)` })
-    .from(sourceCompetitors);
-  const latestRowVersion = latestVersionResult[0]?.latestVersion ?? 0;
+export function importSourceCompetitors(
+  db: Db,
+  trigger: SourceCompetitorImportTrigger = "manual",
+  fetchImpl: typeof fetch = fetch,
+) {
+  const feed = { source: "xml" as const, download: downloadSourceCompetitorXml, parse: parseSourceCompetitorsXml };
+  return runSourceCompetitorImport(db, feed, trigger, fetchImpl);
+}
 
-  const cappedLimit = typeof limit === "number" ? Math.max(1, limit) : undefined;
-  const fetchLimit = typeof cappedLimit === "number" ? cappedLimit + 1 : undefined;
-
-  const whereClause = afterCompetitorId
-    ? or(
-        gt(sourceCompetitors.version, sinceRowVersion),
-        and(eq(sourceCompetitors.version, sinceRowVersion), gt(sourceCompetitors.competitorId, afterCompetitorId)),
-      )
-    : gt(sourceCompetitors.version, sinceRowVersion);
-
-  const baseQuery = db
-    .select({
-      rowVersion: sourceCompetitors.version,
-      competitorId: sourceCompetitors.competitorId,
-      eolNumber: sourceCompetitors.eolNumber,
-      firstName: sourceCompetitors.firstName,
-      lastName: sourceCompetitors.lastName,
-      gender: sourceCompetitors.gender,
-      dob: sourceCompetitors.dob,
-      club: sourceCompetitors.club,
-      siCard: sourceCompetitors.siCard,
-      changedAt: sourceCompetitors.updatedAt,
-    })
-    .from(sourceCompetitors)
-    .where(whereClause)
-    .orderBy(asc(sourceCompetitors.version), asc(sourceCompetitors.competitorId));
-
-  const rows =
-    typeof fetchLimit === "number"
-      ? await baseQuery.limit(fetchLimit)
-      : await baseQuery;
-
-  const pageRows = typeof cappedLimit === "number" ? rows.slice(0, cappedLimit) : rows;
-  const hasMore = typeof cappedLimit === "number" ? rows.length > cappedLimit : false;
-
-  const changes = pageRows.map((row: any) => ({
-    rowVersion: row.rowVersion as number,
-    competitorId: row.competitorId as string,
-    changeType: "upsert" as const,
-      competitor: {
-        competitorId: row.competitorId as string,
-        eolNumber: row.eolNumber as string,
-        firstName: row.firstName as string,
-        lastName: row.lastName as string,
-        gender: (row.gender as "male" | "female" | null) ?? undefined,
-        dob: (row.dob as string | null) ?? undefined,
-        club: (row.club as string | null) ?? undefined,
-        siCard: (row.siCard as string | null) ?? undefined,
-    },
-    changedAt: (row.changedAt as Date).toISOString(),
-  }));
-  const lastChange = changes[changes.length - 1];
-  const nextSinceRowVersion = lastChange?.rowVersion ?? sinceRowVersion;
-  const nextAfterCompetitorId = lastChange?.competitorId ?? afterCompetitorId;
-
-  return {
-    currentVersion: latestRowVersion,
-    latestRowVersion,
-    nextSinceRowVersion,
-    nextAfterCompetitorId,
-    hasMore,
-    changes,
-  };
+export async function getLatestSourceCompetitorImportStatus(db: Db): Promise<SourceCompetitorImportStatus> {
+  const [last] = await db
+    .select({ finishedAt: importRuns.finishedAt })
+    .from(importRuns)
+    .where(ne(importRuns.status, "failed"))
+    .orderBy(desc(importRuns.id))
+    .limit(1);
+  return { importedAt: last?.finishedAt?.toISOString() ?? null };
 }

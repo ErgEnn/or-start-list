@@ -20,6 +20,16 @@ type DeviceRow = {
   lastError: string | null;
 };
 
+type ProblemRow = {
+  position: number;
+  receivedAt: string;
+  deviceName: string;
+  type: string;
+  status: "failed" | "skipped";
+  note: string | null;
+  payload: unknown;
+};
+
 type IssuedCode = { deviceName: string; pairingCode: string; pairingExpiresAt: string };
 
 const STATUS_COLOR = { pending: "gold", active: "green", revoked: "red" } as const;
@@ -33,6 +43,7 @@ export default function DevicesPage() {
   const t = useT();
   const [messageApi, contextHolder] = message.useMessage();
   const [rows, setRows] = useState<DeviceRow[]>([]);
+  const [problems, setProblems] = useState<ProblemRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [deviceName, setDeviceName] = useState("");
@@ -45,8 +56,10 @@ export default function DevicesPage() {
   async function loadDevices() {
     setLoading(true);
     const response = await fetch("/api/admin/devices", { cache: "no-store" });
-    if (response.ok) {
+    const problemsResponse = await fetch("/api/admin/devices/problems", { cache: "no-store" });
+    if (response.ok && problemsResponse.ok) {
       setRows(((await response.json()) as { devices: DeviceRow[] }).devices);
+      setProblems(((await problemsResponse.json()) as { problems: ProblemRow[] }).problems);
     } else {
       messageApi.error(t("devices.requestFailed"));
     }
@@ -210,6 +223,51 @@ export default function DevicesPage() {
                     </Popconfirm>
                   )}
                 </Space>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      <Card>
+        <Title level={4} style={{ marginTop: 0 }}>
+          {t("devices.problems.title")}
+        </Title>
+        <Paragraph style={{ color: "#595959" }}>{t("devices.problems.subtitle")}</Paragraph>
+        <Table
+          loading={loading}
+          rowKey={(row) => row.position}
+          dataSource={problems}
+          pagination={{ pageSize: 25 }}
+          locale={{ emptyText: t("devices.problems.empty") }}
+          columns={[
+            {
+              title: t("devices.problems.received"),
+              dataIndex: "receivedAt",
+              key: "receivedAt",
+              width: 200,
+              render: (value: string) => formatDateTime(value),
+            },
+            { title: t("devices.deviceName"), dataIndex: "deviceName", key: "deviceName", width: 180 },
+            { title: t("devices.problems.type"), dataIndex: "type", key: "type", width: 200 },
+            {
+              title: t("devices.problems.note"),
+              key: "note",
+              width: 320,
+              render: (_, row) => (
+                <Space direction="vertical" size={0}>
+                  <Tag color={row.status === "failed" ? "red" : "gold"}>{t(`devices.problems.${row.status}`)}</Tag>
+                  {row.note}
+                </Space>
+              ),
+            },
+            {
+              title: t("devices.problems.payload"),
+              key: "payload",
+              render: (_, row) => (
+                <Text code style={{ wordBreak: "break-all" }}>
+                  {JSON.stringify(row.payload)}
+                </Text>
               ),
             },
           ]}

@@ -1,16 +1,17 @@
 "use client";
 
-import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { Button, Card, Form, Input, InputNumber, Space, message } from "antd";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-client";
 
+// the form works in kilometres; the API in metres
 type CourseFormItem = {
-  courseId?: string;
+  id?: string;
   name: string;
   lengthKm?: number | null;
-  coursePoints?: number | null;
+  points?: number | null;
 };
 
 type CourseFormValues = {
@@ -19,10 +20,10 @@ type CourseFormValues = {
 
 type CoursesPayload = {
   courses: Array<{
-    courseId: string;
+    id: string;
     name: string;
-    lengthKm: number | null;
-    coursePoints: number | null;
+    lengthM: number | null;
+    points: number | null;
   }>;
 };
 
@@ -46,7 +47,12 @@ export default function EventCoursesPage() {
     }
 
     const payload = (await response.json()) as CoursesPayload;
-    form.setFieldsValue({ courses: payload.courses });
+    form.setFieldsValue({
+      courses: payload.courses.map(({ lengthM, ...course }) => ({
+        ...course,
+        lengthKm: lengthM === null ? null : lengthM / 1000,
+      })),
+    });
     setLoading(false);
   }
 
@@ -58,11 +64,12 @@ export default function EventCoursesPage() {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          // the order of the list is the order of the courses
           courses: (values.courses ?? []).map((item) => ({
-            courseId: item.courseId,
+            id: item.id,
             name: item.name,
-            lengthKm: item.lengthKm ?? null,
-            coursePoints: item.coursePoints ?? null,
+            lengthM: item.lengthKm == null ? null : Math.round(item.lengthKm * 1000),
+            points: item.points ?? null,
           })),
         }),
       });
@@ -94,11 +101,11 @@ export default function EventCoursesPage() {
         <Space direction="vertical" style={{ width: "100%" }} size={16}>
           <Form form={form} layout="vertical" initialValues={{ courses: [] }}>
             <Form.List name="courses">
-              {(fields, { add, remove }) => (
+              {(fields, { add, remove, move }) => (
                 <Space direction="vertical" style={{ width: "100%" }} size={12}>
-                  {fields.map((field) => (
+                  {fields.map((field, index) => (
                     <Card key={field.key} size="small">
-                      <Form.Item name={[field.name, "courseId"]} hidden>
+                      <Form.Item name={[field.name, "id"]} hidden>
                         <Input />
                       </Form.Item>
                       <Space wrap align="end" style={{ width: "100%" }}>
@@ -119,18 +126,32 @@ export default function EventCoursesPage() {
                         </Form.Item>
                         <Form.Item
                           label={t("events.coursePoints")}
-                          name={[field.name, "coursePoints"]}
+                          name={[field.name, "points"]}
                           style={{ marginBottom: 0, width: 180 }}
                         >
                           <InputNumber min={0} precision={0} style={{ width: "100%" }} />
                         </Form.Item>
+                        <Button
+                          icon={<ArrowUpOutlined />}
+                          disabled={index === 0}
+                          title={t("events.courseMoveUp")}
+                          aria-label={t("events.courseMoveUp")}
+                          onClick={() => move(index, index - 1)}
+                        />
+                        <Button
+                          icon={<ArrowDownOutlined />}
+                          disabled={index === fields.length - 1}
+                          title={t("events.courseMoveDown")}
+                          aria-label={t("events.courseMoveDown")}
+                          onClick={() => move(index, index + 1)}
+                        />
                         <Button danger icon={<DeleteOutlined />} onClick={() => remove(field.name)}>
                           {t("events.courseRemove")}
                         </Button>
                       </Space>
                     </Card>
                   ))}
-                  <Button icon={<PlusOutlined />} onClick={() => add({ name: "", lengthKm: null, coursePoints: null })}>
+                  <Button icon={<PlusOutlined />} onClick={() => add({ name: "", lengthKm: null, points: null })}>
                     {t("events.courseAdd")}
                   </Button>
                 </Space>

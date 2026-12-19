@@ -1,52 +1,22 @@
-import { eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
-import { infoPages } from "@/lib/db/schema";
-import { requireAdminSession } from "@/lib/session";
+import { NextResponse } from "next/server";
+import { isUuid, writeTx } from "@/lib/db";
+import { deleteInfoPage, infoPageSchema, updateInfoPage } from "@/lib/info-pages";
+import { adminRoute } from "@/lib/session";
 
-export async function PUT(request: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) {
-    return unauthorized;
-  }
+type Params = { id: string };
 
-  const { id } = await context.params;
-  const body = (await request.json()) as { title?: unknown; content?: unknown };
-  const title = typeof body.title === "string" ? body.title.trim() : "";
-  const content = typeof body.content === "string" ? body.content : "";
+const notFound = () => NextResponse.json({ error: "Info page not found" }, { status: 404 });
 
-  if (!title) {
+export const PUT = adminRoute<Params>(async (request, { params }) => {
+  const parsed = infoPageSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
+  const updated = isUuid(params.id) && (await writeTx((tx) => updateInfoPage(tx, params.id, parsed.data)));
+  return updated ? NextResponse.json({ ok: true }) : notFound();
+});
 
-  const updated = await db
-    .update(infoPages)
-    .set({ title, content, updatedAt: new Date() })
-    .where(eq(infoPages.id, id))
-    .returning({ id: infoPages.id });
-
-  if (updated.length === 0) {
-    return NextResponse.json({ error: "Info page not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ ok: true }, { status: 200 });
-}
-
-export async function DELETE(_: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) {
-    return unauthorized;
-  }
-
-  const { id } = await context.params;
-  const deleted = await db
-    .delete(infoPages)
-    .where(eq(infoPages.id, id))
-    .returning({ id: infoPages.id });
-
-  if (deleted.length === 0) {
-    return NextResponse.json({ error: "Info page not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ ok: true }, { status: 200 });
-}
+export const DELETE = adminRoute<Params>(async (_request, { params }) => {
+  const deleted = isUuid(params.id) && (await writeTx((tx) => deleteInfoPage(tx, params.id)));
+  return deleted ? NextResponse.json({ ok: true }) : notFound();
+});

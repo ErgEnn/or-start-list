@@ -10,6 +10,11 @@ For anyone (person or agent) changing `apps/portal`. The rules also sit in the h
 | `lib/session.ts` | `adminRoute<P>(handler)`: wraps an admin API handler and enforces the admin session. Example: `app/api/admin/devices/[id]/revoke/route.ts` |
 | `lib/money.ts` | `eurosToCents`, `optionalEurosToCents`, `centsToEuros`, `formatCents`. APIs and the database speak integer cents; convert at the form edge. |
 | `lib/vouchers.ts` | `voucherUsage(db, { paymentGroupId?, eolCode? })`: vouchers left and used per group and competitor, and which event used each. The only place that decides "used". |
+| `lib/payment-groups.ts`, `lib/map-preferences.ts`, `lib/reserved-codes.ts` | Data functions behind those admin routes (members, giving and removing vouchers, the "to settle" list, CSV import as a diff) |
+| `lib/events.ts`, `lib/competition-groups.ts`, `lib/info-pages.ts` | Events and courses (soft delete, restore), competition groups, info pages (the Tiptap document validator) |
+| `lib/competitors.ts`, `lib/source-competitors.ts`, `lib/source-competitor-csv.ts`, `lib/source-competitor-scheduler.ts` | Directory search; the import from the federation register (XML and CSV) and its one-minute tick |
+| `lib/corrections.ts` | Desk corrections: list, dismiss, auto-resolve when the register agrees |
+| `lib/login.ts` | Admin login check with throttling |
 | `lib/sync/changes.ts` | `lanes` (collection → table → body), `changesSince`, `syncHeads`, `rotateEpoch` |
 | `lib/sync/ingest.ts` | `ingestEvents(tx, deviceId, streamId, events)`: stores device events and applies them |
 | `lib/sync/protocol.ts` | Zod schemas of the sync protocol, tested against `protocol/fixtures/` |

@@ -1,31 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { and, asc, eq, notInArray } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
-import { withTransaction } from "@/lib/db";
-import { courses, events } from "@/lib/db/schema";
-import { toMoneyDb } from "@/lib/money";
-import { requireAdminSession } from "@/lib/session";
+import { NextResponse } from "next/server";
+import { db, isUuid, writeTx } from "@/lib/db";
+import { getEvent, listCourses, saveCourses, type CourseInput } from "@/lib/events";
+import { adminRoute } from "@/lib/session";
 
-type CourseInput = {
-  courseId?: unknown;
-  name?: unknown;
-  lengthKm?: unknown;
-  coursePoints?: unknown;
-};
+type Params = { eventId: string };
 
-type UpdateCoursesBody = {
-  courses?: unknown;
-};
-
-function parseOptionalDecimal(value: unknown): number | null | "invalid" {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return "invalid";
-  }
-  return value;
-}
+const notFound = () => NextResponse.json({ error: "Event not found" }, { status: 404 });
+const badRequest = (error: string) => NextResponse.json({ error }, { status: 400 });
 
 function parseOptionalInt(value: unknown): number | null | "invalid" {
   if (value === null || value === undefined || value === "") {
@@ -37,169 +18,46 @@ function parseOptionalInt(value: unknown): number | null | "invalid" {
   return value;
 }
 
-export async function GET(_: NextRequest, context: { params: Promise<{ eventId: string }> }) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) {
-    return unauthorized;
+export const GET = adminRoute<Params>(async (_request, { params }) => {
+  if (!isUuid(params.eventId) || !(await getEvent(db, params.eventId))) {
+    return notFound();
+  }
+  return NextResponse.json({ courses: await listCourses(db, params.eventId) });
+});
+
+// The whole list at once: its order is the courses' order, and a course left out is removed.
+export const PUT = adminRoute<Params>(async (request, { params }) => {
+  const body = (await request.json().catch(() => null)) as { courses?: unknown } | null;
+  if (!Array.isArray(body?.courses)) {
+    return badRequest("courses must be an array");
   }
 
-  const { eventId } = await context.params;
-
-  const rows = await withTransaction(async (tx) => {
-    const exists = await tx
-      .select({ eventId: events.eventId })
-      .from(events)
-      .where(eq(events.eventId, eventId))
-      .limit(1);
-
-    if (!exists[0]) {
-      return null;
-    }
-
-    const eventCourses = await tx
-      .select({
-        courseId: courses.courseId,
-        name: courses.name,
-        lengthKm: courses.lengthKm,
-        coursePoints: courses.coursePoints,
-      })
-      .from(courses)
-      .where(eq(courses.eventId, eventId))
-      .orderBy(asc(courses.name), asc(courses.courseId));
-
-    return eventCourses.map((row: any) => ({
-      courseId: row.courseId as string,
-      name: row.name as string,
-      lengthKm: row.lengthKm === null ? null : Number(row.lengthKm),
-      coursePoints: row.coursePoints as number | null,
-    }));
-  });
-
-  if (rows === null) {
-    return NextResponse.json({ error: "Event not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ courses: rows }, { status: 200 });
-}
-
-export async function PUT(request: NextRequest, context: { params: Promise<{ eventId: string }> }) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) {
-    return unauthorized;
-  }
-
-  const { eventId } = await context.params;
-  const body = (await request.json()) as UpdateCoursesBody;
-
-  if (!Array.isArray(body.courses)) {
-    return NextResponse.json({ error: "courses must be an array" }, { status: 400 });
-  }
-
-  const normalized = [] as Array<{
-    courseId: string;
-    name: string;
-    lengthKm: number | null;
-    coursePoints: number | null;
-  }>;
+  const items: CourseInput[] = [];
   const seenIds = new Set<string>();
-
-  for (const item of body.courses as CourseInput[]) {
-    const name = typeof item.name === "string" ? item.name.trim() : "";
+  for (const item of body.courses as Array<Record<string, unknown> | null>) {
+    const name = typeof item?.name === "string" ? item.name.trim() : "";
     if (!name) {
-      return NextResponse.json({ error: "course name is required" }, { status: 400 });
+      return badRequest("course name is required");
     }
-
-    const lengthKm = parseOptionalDecimal(item.lengthKm);
-    if (lengthKm === "invalid") {
-      return NextResponse.json({ error: "lengthKm must be a non-negative decimal number" }, { status: 400 });
+    const lengthM = parseOptionalInt(item?.lengthM);
+    if (lengthM === "invalid") {
+      return badRequest("lengthM must be a non-negative whole number of metres");
     }
-
-    const coursePoints = parseOptionalInt(item.coursePoints);
-    if (coursePoints === "invalid") {
-      return NextResponse.json({ error: "coursePoints must be a non-negative integer" }, { status: 400 });
+    const points = parseOptionalInt(item?.points);
+    if (points === "invalid") {
+      return badRequest("points must be a non-negative integer");
     }
-
-    const incomingId = typeof item.courseId === "string" ? item.courseId.trim() : "";
-    const courseId = incomingId || randomUUID();
-    if (seenIds.has(courseId)) {
-      return NextResponse.json({ error: "duplicate courseId in request" }, { status: 400 });
+    // no id, or one that cannot be a course: a new course
+    const id = typeof item?.id === "string" && isUuid(item.id) ? item.id : null;
+    if (id && seenIds.has(id)) {
+      return badRequest("duplicate course id in request");
     }
-    seenIds.add(courseId);
-
-    normalized.push({ courseId, name, lengthKm, coursePoints });
+    if (id) {
+      seenIds.add(id);
+    }
+    items.push({ id, name, lengthM, points });
   }
 
-  const saved = await withTransaction(async (tx) => {
-    const exists = await tx
-      .select({ eventId: events.eventId })
-      .from(events)
-      .where(eq(events.eventId, eventId))
-      .limit(1);
-
-    if (!exists[0]) {
-      return null;
-    }
-
-    if (normalized.length === 0) {
-      await tx.delete(courses).where(eq(courses.eventId, eventId));
-    } else {
-      for (const item of normalized) {
-        await tx
-          .insert(courses)
-          .values({
-            eventId,
-            courseId: item.courseId,
-            classId: "manual",
-            name: item.name,
-            priceCents: toMoneyDb(0),
-            lengthKm: item.lengthKm === null ? null : String(item.lengthKm),
-            coursePoints: item.coursePoints,
-          })
-          .onConflictDoUpdate({
-            target: [courses.eventId, courses.courseId],
-            set: {
-              name: item.name,
-              lengthKm: item.lengthKm === null ? null : String(item.lengthKm),
-              coursePoints: item.coursePoints,
-            },
-          });
-      }
-
-      await tx
-        .delete(courses)
-        .where(
-          and(
-            eq(courses.eventId, eventId),
-            notInArray(
-              courses.courseId,
-              normalized.map((item) => item.courseId),
-            ),
-          ),
-        );
-    }
-
-    const eventCourses = await tx
-      .select({
-        courseId: courses.courseId,
-        name: courses.name,
-        lengthKm: courses.lengthKm,
-        coursePoints: courses.coursePoints,
-      })
-      .from(courses)
-      .where(eq(courses.eventId, eventId))
-      .orderBy(asc(courses.name), asc(courses.courseId));
-
-    return eventCourses.map((row: any) => ({
-      courseId: row.courseId as string,
-      name: row.name as string,
-      lengthKm: row.lengthKm === null ? null : Number(row.lengthKm),
-      coursePoints: row.coursePoints as number | null,
-    }));
-  });
-
-  if (saved === null) {
-    return NextResponse.json({ error: "Event not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ ok: true, courses: saved }, { status: 200 });
-}
+  const courses = isUuid(params.eventId) ? await writeTx((tx) => saveCourses(tx, params.eventId, items)) : null;
+  return courses ? NextResponse.json({ ok: true, courses }) : notFound();
+});

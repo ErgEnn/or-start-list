@@ -1,16 +1,18 @@
 "use client";
 
-import { Button, Card, Checkbox, Input, InputNumber, Space, Typography, message } from "antd";
+import { Button, Card, Checkbox, Input, InputNumber, Space, Switch, Typography, message } from "antd";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-client";
+import { centsToEuros, optionalEurosToCents } from "@/lib/money";
 
 type PaymentGroupData = {
   paymentGroupId: string;
   name: string;
   colorHex: string | null;
-  globalPriceOverride: number | null;
+  priceOverrideCents: number | null;
   autoFromRegistrations: boolean;
+  usesVouchers: boolean;
   sortOrder: number;
 };
 
@@ -26,6 +28,7 @@ export default function PaymentGroupSettingsPage() {
   const [colorHex, setColorHex] = useState("");
   const [globalPriceOverride, setGlobalPriceOverrideCents] = useState<number | null>(null);
   const [autoFromRegistrations, setAutoFromRegistrations] = useState(false);
+  const [usesVouchers, setUsesVouchers] = useState(false);
   const [sortOrder, setSortOrder] = useState(0);
   const [apiMessage, contextHolder] = message.useMessage();
 
@@ -44,8 +47,9 @@ export default function PaymentGroupSettingsPage() {
       const group = payload.paymentGroup;
       setGroupName(group.name);
       setColorHex(group.colorHex ?? "");
-      setGlobalPriceOverrideCents(group.globalPriceOverride);
+      setGlobalPriceOverrideCents(group.priceOverrideCents === null ? null : centsToEuros(group.priceOverrideCents));
       setAutoFromRegistrations(group.autoFromRegistrations);
+      setUsesVouchers(group.usesVouchers);
       setSortOrder(group.sortOrder);
       setLoading(false);
     }
@@ -54,7 +58,8 @@ export default function PaymentGroupSettingsPage() {
 
   async function saveSettings() {
     const name = groupName.trim();
-    if (!name) {
+    const priceOverrideCents = optionalEurosToCents(autoFromRegistrations ? null : globalPriceOverride);
+    if (!name || priceOverrideCents === "invalid") {
       apiMessage.error(t("paymentGroups.invalid"));
       return;
     }
@@ -67,8 +72,9 @@ export default function PaymentGroupSettingsPage() {
         body: JSON.stringify({
           name,
           colorHex: colorHex.trim() || null,
-          globalPriceOverride: autoFromRegistrations ? null : globalPriceOverride,
+          priceOverrideCents,
           autoFromRegistrations,
+          usesVouchers: !autoFromRegistrations && usesVouchers,
           sortOrder,
         }),
       });
@@ -144,6 +150,17 @@ export default function PaymentGroupSettingsPage() {
             {autoFromRegistrations && (
               <Typography.Paragraph style={{ margin: "4px 0 0", color: "#595959", fontSize: 12 }}>
                 {t("paymentGroups.autoHint")}
+              </Typography.Paragraph>
+            )}
+          </div>
+          <div>
+            <Space>
+              <Switch checked={!autoFromRegistrations && usesVouchers} disabled={autoFromRegistrations} onChange={setUsesVouchers} />
+              {t("paymentGroups.usesVouchers")}
+            </Space>
+            {!autoFromRegistrations && usesVouchers && (
+              <Typography.Paragraph style={{ margin: "4px 0 0", color: "#595959", fontSize: 12 }}>
+                {t("paymentGroups.usesVouchersHint")}
               </Typography.Paragraph>
             )}
           </div>

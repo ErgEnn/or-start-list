@@ -1,20 +1,21 @@
 "use client";
 
-import { Button, Card, Checkbox, Input, InputNumber, Modal, Space, Statistic, Table, Tag, message } from "antd";
+import { Button, Card, Checkbox, Input, InputNumber, Modal, Space, Statistic, Switch, Table, Tag, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useT } from "@/lib/i18n-client";
-import { formatEuro } from "@/lib/money";
+import { formatCents, optionalEurosToCents } from "@/lib/money";
 
 type PaymentGroupRow = {
   paymentGroupId: string;
   name: string;
   colorHex: string | null;
-  globalPriceOverride: number | null;
+  priceOverrideCents: number | null;
   autoFromRegistrations: boolean;
+  usesVouchers: boolean;
   competitorsCount: number;
 };
 
@@ -30,6 +31,7 @@ export default function PaymentGroupsPage() {
   const [colorHex, setColorHex] = useState("");
   const [globalPriceOverride, setGlobalPriceOverrideCents] = useState<number | null>(null);
   const [autoFromRegistrations, setAutoFromRegistrations] = useState(false);
+  const [usesVouchers, setUsesVouchers] = useState(false);
   const [sortOrder, setSortOrder] = useState(0);
 
   const [apiMessage, contextHolder] = message.useMessage();
@@ -56,13 +58,15 @@ export default function PaymentGroupsPage() {
     setColorHex("");
     setGlobalPriceOverrideCents(null);
     setAutoFromRegistrations(false);
+    setUsesVouchers(false);
     setSortOrder(0);
     setModalOpen(true);
   }
 
   async function createGroup() {
     const name = groupName.trim();
-    if (!name) {
+    const priceOverrideCents = optionalEurosToCents(autoFromRegistrations ? null : globalPriceOverride);
+    if (!name || priceOverrideCents === "invalid") {
       apiMessage.error(t("paymentGroups.invalid"));
       return;
     }
@@ -75,10 +79,10 @@ export default function PaymentGroupsPage() {
         body: JSON.stringify({
           name,
           colorHex: colorHex.trim() || null,
-          globalPriceOverride: autoFromRegistrations ? null : globalPriceOverride,
+          priceOverrideCents,
           autoFromRegistrations,
+          usesVouchers: !autoFromRegistrations && usesVouchers,
           sortOrder,
-          competitors: [],
         }),
       });
 
@@ -109,6 +113,7 @@ export default function PaymentGroupsPage() {
         <Space size={8}>
           {value}
           {row.autoFromRegistrations && <Tag color="blue">{t("paymentGroups.autoTag")}</Tag>}
+          {row.usesVouchers && <Tag color="gold">{t("paymentGroups.vouchers")}</Tag>}
         </Space>
       ),
     },
@@ -138,10 +143,10 @@ export default function PaymentGroupsPage() {
     },
     {
       title: t("paymentGroups.globalPriceOverride"),
-      dataIndex: "globalPriceOverride",
-      key: "globalPriceOverride",
+      dataIndex: "priceOverrideCents",
+      key: "priceOverrideCents",
       width: 220,
-      render: (value: number | null) => formatEuro(value),
+      render: (value: number | null) => formatCents(value),
     },
     {
       title: t("paymentGroups.competitorsCount"),
@@ -219,6 +224,13 @@ export default function PaymentGroupsPage() {
           </Checkbox>
           {autoFromRegistrations && (
             <Paragraph style={{ margin: 0, color: "#595959", fontSize: 12 }}>{t("paymentGroups.autoHint")}</Paragraph>
+          )}
+          <Space>
+            <Switch checked={!autoFromRegistrations && usesVouchers} disabled={autoFromRegistrations} onChange={setUsesVouchers} />
+            {t("paymentGroups.usesVouchers")}
+          </Space>
+          {!autoFromRegistrations && usesVouchers && (
+            <Paragraph style={{ margin: 0, color: "#595959", fontSize: 12 }}>{t("paymentGroups.usesVouchersHint")}</Paragraph>
           )}
           <Space.Compact style={{ width: "100%" }}>
             <Input style={{ width: 40, pointerEvents: "none", textAlign: "center" }} value="€" readOnly tabIndex={-1} />

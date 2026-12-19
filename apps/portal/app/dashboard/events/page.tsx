@@ -8,10 +8,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useT } from "@/lib/i18n-client";
 
 type EventRow = {
-  eventId: string;
+  id: string;
   name: string;
-  startDate: string | null;
-  competitorsCount: number;
+  eventDate: string;
+  // registrations that are not cancelled
+  registrationCount: number;
 };
 
 type EventFormValues = {
@@ -32,18 +33,18 @@ function getYear(value: string | null) {
 
 function sortByDateAsc(items: EventRow[]) {
   return [...items].sort((a, b) => {
-    const aDate = a.startDate ?? "9999-12-31";
-    const bDate = b.startDate ?? "9999-12-31";
-    if (aDate === bDate) {
+    if (a.eventDate === b.eventDate) {
       return a.name.localeCompare(b.name);
     }
-    return aDate.localeCompare(bDate);
+    return a.eventDate.localeCompare(b.eventDate);
   });
 }
 
 export default function EventsPage() {
   const t = useT();
   const [rows, setRows] = useState<EventRow[]>([]);
+  // deleted events that still have registrations
+  const [deletedRows, setDeletedRows] = useState<EventRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -59,15 +60,26 @@ export default function EventsPage() {
       setLoading(false);
       return;
     }
-    const payload = (await response.json()) as { events: EventRow[] };
+    const payload = (await response.json()) as { events: EventRow[]; deletedEvents: EventRow[] };
     setRows(sortByDateAsc(payload.events));
+    setDeletedRows(sortByDateAsc(payload.deletedEvents));
     setLoading(false);
+  }
+
+  async function restoreEvent(row: EventRow) {
+    const response = await fetch(`/api/admin/events/${encodeURIComponent(row.id)}/restore`, { method: "POST" });
+    if (!response.ok) {
+      apiMessage.error(t("events.restoreError"));
+      return;
+    }
+    apiMessage.success(t("events.restoreSuccess"));
+    await loadEvents();
   }
 
   const years = useMemo(() => {
     const unique = new Set<number>();
     for (const row of rows) {
-      const year = getYear(row.startDate);
+      const year = getYear(row.eventDate);
       if (year !== null) {
         unique.add(year);
       }
@@ -92,7 +104,7 @@ export default function EventsPage() {
     if (selectedYear === null) {
       return [];
     }
-    return rows.filter((row) => getYear(row.startDate) === selectedYear);
+    return rows.filter((row) => getYear(row.eventDate) === selectedYear);
   }, [rows, selectedYear]);
 
   async function createEvent() {
@@ -158,23 +170,47 @@ export default function EventsPage() {
       <Card>
         <Table
           loading={loading}
-          rowKey={(row) => row.eventId}
+          rowKey={(row) => row.id}
           dataSource={filteredRows}
           pagination={{ pageSize: 25 }}
           locale={{ emptyText: t("events.empty") }}
           columns={[
             { title: t("events.name"), dataIndex: "name", key: "name" },
-            { title: t("events.date"), dataIndex: "startDate", key: "startDate", width: 160 },
-            { title: t("events.competitorsCount"), dataIndex: "competitorsCount", key: "competitorsCount", width: 150 },
+            { title: t("events.date"), dataIndex: "eventDate", key: "eventDate", width: 160 },
+            { title: t("events.competitorsCount"), dataIndex: "registrationCount", key: "registrationCount", width: 150 },
             {
               title: t("events.actions"),
               key: "actions",
               width: 120,
-              render: (_, row: EventRow) => <Link href={`/dashboard/events/${encodeURIComponent(row.eventId)}/basic`}>{t("events.view")}</Link>,
+              render: (_, row: EventRow) => <Link href={`/dashboard/events/${encodeURIComponent(row.id)}/basic`}>{t("events.view")}</Link>,
             },
           ]}
         />
       </Card>
+      {deletedRows.length > 0 && (
+        <Card title={t("events.deletedTitle")}>
+          <Table
+            rowKey={(row) => row.id}
+            dataSource={deletedRows}
+            pagination={false}
+            columns={[
+              { title: t("events.name"), dataIndex: "name", key: "name" },
+              { title: t("events.date"), dataIndex: "eventDate", key: "eventDate", width: 160 },
+              { title: t("events.competitorsCount"), dataIndex: "registrationCount", key: "registrationCount", width: 150 },
+              {
+                title: t("events.actions"),
+                key: "actions",
+                width: 120,
+                render: (_, row: EventRow) => (
+                  <Button size="small" onClick={() => restoreEvent(row)}>
+                    {t("events.restore")}
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </Card>
+      )}
       <Modal
         title={t("events.createTitle")}
         open={modalOpen}

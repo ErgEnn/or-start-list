@@ -1,59 +1,33 @@
-import { eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
-import { mapPreferences } from "@/lib/db/schema";
-import { requireAdminSession } from "@/lib/session";
+import { NextResponse } from "next/server";
+import { writeTx } from "@/lib/db";
+import { updateMapPreference } from "@/lib/map-preferences";
+import { adminRoute } from "@/lib/session";
 
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: Promise<{ competitorId: string }> },
-) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) return unauthorized;
+// competitorId is the competitor's EOL code
+type Params = { competitorId: string };
 
-  const { competitorId } = await params;
-  const body = await request.json();
+const notFound = () => NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  const update: Record<string, unknown> = { updatedAt: new Date() };
-  if (typeof body.courseName === "string") {
-    const courseName = body.courseName.trim();
-    if (!courseName) {
+export const PATCH = adminRoute<Params>(async (request, { params }) => {
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const change: { courseName?: string; waterproofMap?: boolean } = {};
+  if (typeof body?.courseName === "string") {
+    change.courseName = body.courseName.trim();
+    if (!change.courseName) {
       return NextResponse.json({ error: "courseName cannot be empty" }, { status: 400 });
     }
-    update.courseName = courseName;
   }
-  if (typeof body.waterproofMap === "boolean") {
-    update.waterproofMap = body.waterproofMap;
+  if (typeof body?.waterproofMap === "boolean") {
+    change.waterproofMap = body.waterproofMap;
   }
-
-  const result = await db
-    .update(mapPreferences)
-    .set(update)
-    .where(eq(mapPreferences.competitorId, competitorId));
-
-  if (result.rowCount === 0) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (Object.keys(change).length === 0) {
+    return NextResponse.json({ error: "Nothing to change" }, { status: 400 });
   }
+  return (await writeTx((tx) => updateMapPreference(tx, params.competitorId, change))) ? NextResponse.json({ ok: true }) : notFound();
+});
 
-  return NextResponse.json({ ok: true });
-}
-
-export async function DELETE(
-  _request: NextRequest,
-  { params }: { params: Promise<{ competitorId: string }> },
-) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) return unauthorized;
-
-  const { competitorId } = await params;
-
-  const result = await db
-    .delete(mapPreferences)
-    .where(eq(mapPreferences.competitorId, competitorId));
-
-  if (result.rowCount === 0) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ ok: true });
-}
+export const DELETE = adminRoute<Params>(async (_request, { params }) =>
+  (await writeTx((tx) => updateMapPreference(tx, params.competitorId, { deletedAt: new Date() })))
+    ? NextResponse.json({ ok: true })
+    : notFound(),
+);

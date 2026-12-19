@@ -1,181 +1,92 @@
-import { getLatestSourceCompetitorImportStatus, importSourceCompetitors } from "@/lib/source-competitors";
+import { and, desc, eq, gt, ne } from "drizzle-orm";
+import { db, type Db } from "@/lib/db";
+import { devices, importRuns } from "@/lib/db/schema";
+import { importSourceCompetitorsCsv } from "@/lib/source-competitor-csv";
+import { importSourceCompetitors } from "@/lib/source-competitors";
 
-const SOURCE_COMPETITOR_TIME_ZONE = "Europe/Tallinn";
-const SOURCE_COMPETITOR_IMPORT_HOUR = 16;
-// JavaScript timers clamp delays to a signed 32-bit integer.
-const MAX_TIMEOUT_MS = 2_147_483_647;
-const MIN_DELAY_MS = 1_000;
-const DST_CONVERGENCE_ITERATIONS = 3;
+const TICK_MS = 60_000;
+// also how soon a failed download is tried again
+const CHECK_INTERVAL_MS = 5 * 60_000;
+const DEVICE_ACTIVE_MS = 10 * 60_000;
+const XML_TIME = "16:00";
 
-type SchedulerState = {
-  started: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
-};
+// "2026-05-09 16:00" on a clock in Tallinn; these compare as text
+const tallinn = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Tallinn", dateStyle: "short", timeStyle: "short" });
 
-function getSchedulerState() {
-  const globalScheduler = globalThis as typeof globalThis & {
-    __sourceCompetitorScheduler?: SchedulerState;
-  };
+/**
+ * Which downloads of the register are due. The CSV, while a tablet is in use: every five minutes.
+ * The XML: once a day after 16:00 in Tallinn, and at once when it has never succeeded.
+ */
+export async function dueSourceCompetitorImports(db: Db, now = new Date()): Promise<Array<"xml" | "csv">> {
+  const lastRun = async (source: "xml" | "csv", successful: boolean) =>
+    (
+      await db
+        .select({ startedAt: importRuns.startedAt })
+        .from(importRuns)
+        .where(and(eq(importRuns.source, source), successful ? ne(importRuns.status, "failed") : undefined))
+        .orderBy(desc(importRuns.id))
+        .limit(1)
+    )[0]?.startedAt;
+  const checkedLately = async (source: "xml" | "csv") =>
+    ((await lastRun(source, false))?.getTime() ?? 0) > now.getTime() - CHECK_INTERVAL_MS;
 
-  if (!globalScheduler.__sourceCompetitorScheduler) {
-    globalScheduler.__sourceCompetitorScheduler = {
-      started: false,
-      timer: null,
-    };
+  const due: Array<"xml" | "csv"> = [];
+  if (!(await checkedLately("xml"))) {
+    const succeeded = await lastRun("xml", true);
+    const todayAtFour = `${tallinn.format(now).slice(0, 10)} ${XML_TIME}`;
+    if (!succeeded || (tallinn.format(now) >= todayAtFour && tallinn.format(succeeded) < todayAtFour)) {
+      due.push("xml");
+    }
   }
-
-  return globalScheduler.__sourceCompetitorScheduler;
-}
-
-function getDateTimeParts(date: Date, timeZone: string) {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-
-  const values = Object.fromEntries(
-    formatter
-      .formatToParts(date)
-      .filter((part) => part.type !== "literal")
-      .map((part) => [part.type, Number.parseInt(part.value, 10)]),
-  );
-
-  return {
-    year: values.year,
-    month: values.month,
-    day: values.day,
-    hour: values.hour,
-    minute: values.minute,
-    second: values.second,
-  };
-}
-
-function getTimeZoneOffsetMs(date: Date, timeZone: string) {
-  const parts = getDateTimeParts(date, timeZone);
-  const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-  return asUtc - date.getTime();
-}
-
-function addDays(year: number, month: number, day: number, days: number) {
-  const next = new Date(Date.UTC(year, month - 1, day + days));
-  return {
-    year: next.getUTCFullYear(),
-    month: next.getUTCMonth() + 1,
-    day: next.getUTCDate(),
-  };
-}
-
-function createDateForTimeZone(
-  year: number,
-  month: number,
-  day: number,
-  hour: number,
-  minute: number,
-  second: number,
-  timeZone: string,
-) {
-  let candidate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-
-  for (let index = 0; index < DST_CONVERGENCE_ITERATIONS; index += 1) {
-    // Re-apply the timezone offset a few times so the UTC instant converges even
-    // when DST changes alter the offset during the conversion step itself.
-    const offset = getTimeZoneOffsetMs(candidate, timeZone);
-    candidate = new Date(Date.UTC(year, month - 1, day, hour, minute, second) - offset);
+  if (!(await checkedLately("csv"))) {
+    const [active] = await db
+      .select({ id: devices.id })
+      .from(devices)
+      .where(and(eq(devices.status, "active"), gt(devices.lastSeenAt, new Date(now.getTime() - DEVICE_ACTIVE_MS))))
+      .limit(1);
+    if (active) {
+      due.push("csv");
+    }
   }
-
-  return candidate;
+  return due;
 }
 
-function getTodayRunAt(now: Date) {
-  const parts = getDateTimeParts(now, SOURCE_COMPETITOR_TIME_ZONE);
-  return createDateForTimeZone(
-    parts.year,
-    parts.month,
-    parts.day,
-    SOURCE_COMPETITOR_IMPORT_HOUR,
-    0,
-    0,
-    SOURCE_COMPETITOR_TIME_ZONE,
-  );
-}
-
-function getNextRunAt(now: Date) {
-  const parts = getDateTimeParts(now, SOURCE_COMPETITOR_TIME_ZONE);
-  const shouldUseNextDay = parts.hour >= SOURCE_COMPETITOR_IMPORT_HOUR;
-  const nextDate = addDays(parts.year, parts.month, parts.day, shouldUseNextDay ? 1 : 0);
-
-  return createDateForTimeZone(
-    nextDate.year,
-    nextDate.month,
-    nextDate.day,
-    SOURCE_COMPETITOR_IMPORT_HOUR,
-    0,
-    0,
-    SOURCE_COMPETITOR_TIME_ZONE,
-  );
-}
-
-async function runScheduledImport() {
-  try {
-    const result = await importSourceCompetitors("scheduled");
-    console.log("Scheduled source competitor import finished:", result.importedAt);
-  } catch (error) {
-    console.error("Scheduled source competitor import failed:", error);
+async function tick() {
+  for (const source of await dueSourceCompetitorImports(db)) {
+    try {
+      const run = await (source === "xml" ? importSourceCompetitors : importSourceCompetitorsCsv)(db, "scheduled");
+      if (run.status === "ok") {
+        console.log(
+          `Competitor import (${source}): ${run.rowCount} people, ${run.changedCount} changed, ${run.removedCount} removed, ${run.correctionsResolved} corrections resolved.`,
+        );
+      }
+    } catch (error) {
+      console.error(`Competitor import (${source}) failed:`, error);
+    }
   }
 }
 
-async function maybeRunMissedImport(now: Date) {
-  const todayRunAt = getTodayRunAt(now);
-  if (todayRunAt > now) {
+/** One timer for both downloads. The first tick, at start-up, catches up on a run that was missed. */
+export function startSourceCompetitorImports() {
+  // instrumentation can be loaded more than once in development
+  const state = globalThis as typeof globalThis & { __sourceCompetitorImports?: ReturnType<typeof setInterval> };
+  if (state.__sourceCompetitorImports) {
     return;
   }
-
-  const latestImport = await getLatestSourceCompetitorImportStatus();
-  const latestImportedAt = latestImport.importedAt ? new Date(latestImport.importedAt) : null;
-  if (latestImportedAt && latestImportedAt >= todayRunAt) {
-    return;
-  }
-
-  await runScheduledImport();
-}
-
-function scheduleNextRun() {
-  const state = getSchedulerState();
-  const now = new Date();
-  const nextRunAt = getNextRunAt(now);
-  const delay = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_DELAY_MS, nextRunAt.getTime() - now.getTime()));
-
-  if (state.timer) {
-    clearTimeout(state.timer);
-  }
-
-  state.timer = setTimeout(async () => {
-    await runScheduledImport();
-    scheduleNextRun();
-  }, delay);
-
-  console.log("Next source competitor import scheduled for:", nextRunAt.toISOString());
-}
-
-export async function startSourceCompetitorImportScheduler() {
-  const state = getSchedulerState();
-  if (state.started) {
-    return;
-  }
-
-  state.started = true;
-
-  try {
-    await maybeRunMissedImport(new Date());
-  } catch (error) {
-    console.error("Failed to run missed source competitor import:", error);
-  }
-
-  scheduleNextRun();
+  let running = false;
+  const run = async () => {
+    if (running) {
+      return;
+    }
+    running = true;
+    try {
+      await tick();
+    } catch (error) {
+      console.error("Competitor import tick failed:", error);
+    } finally {
+      running = false;
+    }
+  };
+  state.__sourceCompetitorImports = setInterval(run, TICK_MS);
+  void run();
 }

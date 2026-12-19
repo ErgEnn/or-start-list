@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Card, Input, Space, Statistic, Table, message } from "antd";
+import { Button, Card, Input, Space, Statistic, Table, Tag, message } from "antd";
 import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
 import { useEffect, useMemo, useState } from "react";
@@ -10,7 +10,11 @@ import type { SourceCompetitorImportStatus } from "@/lib/source-competitors";
 
 export default function CompetitorsPage() {
   const t = useT();
-  const { filteredRows, loading, refresh, searchInput, setSearchInput, cachedVersion, serverVersion } = useCompetitorSearch();
+  const [paging, setPaging] = useState({ page: 1, pageSize: 25 });
+  const { filteredRows, total, loading, refresh, searchInput, setSearchInput } = useCompetitorSearch({
+    limit: paging.pageSize,
+    offset: (paging.page - 1) * paging.pageSize,
+  });
   const [isImporting, setIsImporting] = useState(false);
   const [lastImportedAt, setLastImportedAt] = useState<string | null>(null);
   const [messageApi, messageContextHolder] = message.useMessage();
@@ -51,11 +55,8 @@ export default function CompetitorsPage() {
       if (!response.ok) {
         throw new Error(`Import failed (${response.status})`);
       }
-      const payload = (await response.json()) as {
-        imported: { importedAt: string };
-        status: SourceCompetitorImportStatus;
-      };
-      await refresh();
+      const payload = (await response.json()) as { status: SourceCompetitorImportStatus };
+      refresh();
       setLastImportedAt(payload.status.importedAt);
       messageApi.success(t("competitors.importSuccess"));
     } catch {
@@ -80,7 +81,10 @@ export default function CompetitorsPage() {
           <Space>
             <Input
               value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
+              onChange={(event) => {
+                setSearchInput(event.target.value);
+                setPaging({ ...paging, page: 1 });
+              }}
               placeholder={t("competitors.search")}
               style={{ width: 320 }}
             />
@@ -88,9 +92,7 @@ export default function CompetitorsPage() {
               {t("competitors.downloadOrigin")}
             </Button>
             <Button onClick={refresh}>{t("competitors.refresh")}</Button>
-            <Statistic title={t("competitors.total")} value={filteredRows.length} style={{ display: "flex", gap: 8, alignItems: "baseline" }} />
-            <Statistic title="IndexedDB" value={cachedVersion} style={{ display: "flex", gap: 8, alignItems: "baseline" }} />
-            <Statistic title="Server" value={serverVersion ?? "–"} style={{ display: "flex", gap: 8, alignItems: "baseline" }} />
+            <Statistic title={t("competitors.total")} value={total} style={{ display: "flex", gap: 8, alignItems: "baseline" }} />
           </Space>
         </Space>
       </Card>
@@ -99,14 +101,50 @@ export default function CompetitorsPage() {
           loading={loading}
           rowKey={(row) => row.competitorId}
           dataSource={filteredRows}
-          pagination={{ pageSize: 25 }}
+          pagination={{
+            current: paging.page,
+            pageSize: paging.pageSize,
+            total,
+            onChange: (page, pageSize) => setPaging({ page, pageSize }),
+          }}
           locale={{ emptyText: t("competitors.empty") }}
           scroll={{ x: 1200 }}
           columns={[
-            { title: t("competitors.eolNumber"), dataIndex: "eolNumber", key: "eolNumber", width: 140 },
+            {
+              title: t("competitors.eolNumber"),
+              key: "eolNumber",
+              width: 140,
+              render: (_, row) => (
+                <Space>
+                  {row.eolNumber}
+                  {row.provisional ? <Tag color="blue">{t("competitors.addedAtDesk")}</Tag> : null}
+                </Space>
+              ),
+            },
             { title: t("competitors.firstName"), dataIndex: "firstName", key: "firstName", width: 160 },
             { title: t("competitors.lastName"), dataIndex: "lastName", key: "lastName", width: 160 },
-            { title: t("competitors.dob"), dataIndex: "dob", key: "dob", width: 130 },
+            {
+              title: t("competitors.gender"),
+              key: "gender",
+              width: 130,
+              render: (_, row) => (
+                <Space>
+                  {row.gender ? t(`competitors.gender.${row.gender}`) : null}
+                  {row.genderCorrected ? <Tag color="orange">{t("competitors.corrected")}</Tag> : null}
+                </Space>
+              ),
+            },
+            {
+              title: t("competitors.dob"),
+              key: "dob",
+              width: 130,
+              render: (_, row) => (
+                <Space>
+                  {row.dob}
+                  {row.dobCorrected ? <Tag color="orange">{t("competitors.corrected")}</Tag> : null}
+                </Space>
+              ),
+            },
             { title: t("competitors.club"), dataIndex: "club", key: "club", width: 180 },
             { title: t("competitors.siCard"), dataIndex: "siCard", key: "siCard", width: 140 },
           ]}

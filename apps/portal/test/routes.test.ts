@@ -418,3 +418,21 @@ it("admin device routes create, list, issue a new code and revoke, and never sho
   }
   expect((await db.select().from(paymentGroupMembers)).length + (await db.select().from(competitorCorrections)).length).toBe(0);
 });
+
+it("a NUL character in the heartbeat or pairing fields does not fail the request", async () => {
+  const response = await push({
+    ...pushFixture,
+    events: [],
+    headSeq: 0,
+    lastError: "timed\u0000out",
+    app: { version: "2.0\u0000.0", os: "windows" },
+  });
+  expect(response.status).toBe(200);
+  const [device] = await db.select().from(devices).where(eq(devices.id, deviceId));
+  expect(device.lastError).toBe("timedout");
+  expect(device.appVersion).toBe("2.0.0");
+
+  const created = await newDevice("Tahvel 2");
+  const paired = await pairRequest({ code: created.pairingCode, app: { version: "2.0.0", os: "win\u0000dows" } });
+  expect(paired.status).toBe(200);
+});

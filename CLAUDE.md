@@ -4,88 +4,85 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-OR Start List is an offline-first registration platform for orienteering competitions. Staff register competitors at events without internet connectivity; the system syncs bidirectionally when online.
+OR Start List is an offline-first registration platform for orienteering competitions. Staff register competitors on a Windows touch tablet at events without internet connectivity; the tablet syncs with a web portal whenever a connection is available.
 
-## Monorepo Structure
+This is the from-scratch rewrite. The design and the reasons behind it are in `docs/rewrite/`:
 
-- **apps/desktop** — Tauri v2 desktop client (React + Vite + Rust/SQLite backend)
-- **apps/portal** — Next.js 15 management portal (PostgreSQL via Drizzle ORM, NextAuth)
-- **packages/shared** — Domain models and sync protocol schemas (Zod)
-- **packages/eol-import** — EOL XML parser for importing orienteering event data
+- `design.md` — what was decided and why
+- `protocol.md` — the tablet ↔ portal sync contract
+- `portal-notes.md` — rules for changing the portal's data layer
+- `research/` — the eight design reports the decisions came from
 
-Package manager: **pnpm** (workspaces defined in `pnpm-workspace.yaml`).
+## Structure
+
+- **apps/tablet** — the tablet app: native Rust, egui/eframe (version pinned). Package `or-tablet`.
+- **apps/portal** — Next.js 15 management portal (PostgreSQL via Drizzle ORM, NextAuth, Ant Design)
+- **crates/or-core** — pure business rules and the in-memory model. No disk, network, clock or threads.
+- **crates/or-store** — SQLite: append-only event log, mirrored portal data, the store thread, journal file
+- **crates/or-sync** — sync protocol client and the sync thread
+- **crates/or-si** — SportIdent station codec and serial thread
+- **protocol/fixtures** — example protocol messages, parsed by both the Rust and the portal tests
+
+Cargo workspace at the repo root. pnpm workspace contains only `apps/portal`.
 
 ## Common Commands
 
 ```bash
-# Start portal dev server
-pnpm dev:portal
+# Tablet app
+cargo run -p or-tablet                  # run the app (data in the OS local-data dir, or-start-list/)
+cargo run -p or-tablet -- --gallery     # widget gallery with fake data
+cargo test --workspace                  # all Rust tests (UI tests render off-screen, need Vulkan)
+cargo clippy --workspace --all-targets
 
-# Start desktop dev (builds shared package, starts Vite + Tauri)
-pnpm dev:desktop
-
-# Build shared package (required before desktop dev)
-pnpm --filter @or/shared build
-
-# Type-check all workspaces
+# Portal
+docker compose up -d                    # PostgreSQL for local development
+pnpm dev:portal                         # dev server; applies migrations at start
+pnpm test                               # portal tests (in-process PostgreSQL, no server needed)
 pnpm typecheck
+pnpm --filter @or/portal db:generate    # generate a migration after editing lib/db/schema.ts
 
-# Database (portal)
-docker compose up -d                    # Start PostgreSQL
-pnpm db:push:portal                     # Push Drizzle schema to DB
-pnpm --filter @or/portal db:studio      # Open Drizzle Studio
-
-# Desktop Tauri commands
-pnpm --filter @or/desktop tauri:dev     # Dev with Tauri window
-pnpm --filter @or/desktop tauri:build   # Production build
+# Real tablet sync client against the real portal handlers
+cd apps/portal && OR_E2E=1 pnpm test e2e
 ```
 
 ## Architecture
 
-### Sync Model (Outbox + Snapshot/Delta)
+### Tablet
 
-The core design pattern is offline-first with eventual consistency:
+Four threads: UI (owns the in-memory model, never touches disk or network), store (the only SQLite writer), sync (HTTP, always with timeouts), SI (serial port). They talk through channels.
 
-1. **Desktop → Server (Push):** Device collects outbox items locally (registrations, clears, code claims). Sends via `POST /api/sync/push`. Server returns `ackSeqInclusive` for idempotency.
-2. **Server → Device (Pull):** Device requests event snapshot via `GET /api/sync/pull?eventId=X&sinceVersion=Y`. Supports "snapshot" (full) or "delta" (incremental) modes.
-3. **Competitor Deltas:** Separate row-versioned feed at `GET /api/sync/competitors?sinceRowVersion=X&limit=5000`.
-4. **Device Cycle:** `POST /api/sync/device-cycle` performs atomic bidirectional sync in one request.
+A save: the core validates and prices the draft → the store thread appends the events to the log and applies them in one SQLite transaction (`synchronous=FULL`), then appends them to `journal.jsonl` → only then the UI shows "saved" → the sync thread uploads when the portal is reachable.
 
-Sync schemas are defined in `packages/shared/src/sync.ts`. Outbox items are a discriminated union: `registration_created`, `registration_cleared`, `reserved_code_claimed`.
+### Sync (event log up, revisions down)
 
-### Desktop App
+- **Up:** `POST /api/sync/v1/events` sends the unacknowledged tail of the tablet's append-only event log. Events carry full state; the portal stores them per stream, applies them in arrival order and never rejects one for what it says.
+- **Down:** `GET /api/sync/v1/changes?lane=…&since=…` returns rows with `rev > since`. Every downloaded table has a `rev` column filled by a database trigger from one sequence. Three lanes: `core`, `registrations`, `directory`.
+- **Pairing:** `POST /api/sync/v1/pair` exchanges a one-time code for a device token (stored hashed).
 
-- **UI:** React + MUI + Emotion, state via Zustand (`src/stores/syncStore.ts`), data layer via `useCompetitorDirectory` hook
-- **Backend:** Rust with Diesel ORM on SQLite. Tauri commands in `src-tauri/src/commands.rs`, database ops in `src-tauri/src/database.rs`, sync loop in `src-tauri/src/sync.rs`
-- **Tauri invoke bridge:** TS wrappers in `src/lib/desktop.ts` call Rust commands
-- **i18n:** Estonian translations via i18next
+### Portal
 
-### Portal App
+Schema in `apps/portal/lib/db/schema.ts`; SQL migrations in `apps/portal/drizzle/`, applied automatically at start-up (`instrumentation.ts`). Admin API under `app/api/admin/` (wrap handlers in `adminRoute`), dashboard pages under `app/dashboard/`, public `/live` count page.
 
-- **Auth:** NextAuth v5 credentials provider, JWT sessions, admin users in PostgreSQL
-- **Database:** PostgreSQL 16 via Drizzle ORM. Schema in `apps/portal/lib/db/schema.ts`
-- **API routes:** `app/api/sync/` for device sync, `app/api/admin/` for management
-- **Dashboard:** Ant Design UI under `app/dashboard/`
+## Key Conventions
 
-### Shared Package
-
-- `src/domain.ts` — Core Zod schemas (competitor, event, course, class, registration, pricing)
-- `src/sync.ts` — Sync protocol contracts (push/pull/heartbeat/device-cycle)
-- `src/desktop.ts` — Desktop-specific types (bootstrap, query, event state)
+- **Business rules live once, in `or-core`** (eligibility, pricing, vouchers, lists, search). The GUI renders the `Draft`/`Model`; the portal never recomputes a price.
+- **The UI thread does no I/O.** Anything touching disk or network goes through the store or sync thread.
+- **The tablet's event log is append-only** and never pruned. Everything else on the tablet can be rebuilt.
+- **Portal migrations are applied automatically at start-up. Never require a manual migration step.** Schema changes are new migration files; never edit an existing one. This is a production app.
+- **Portal writes to downloaded tables go through `writeTx`**; never `DELETE` from them (soft delete); never write `rev`. See `docs/rewrite/portal-notes.md`.
+- **A protocol change is a change to `docs/rewrite/protocol.md` and `protocol/fixtures/` first**, then both sides.
+- Money is integer cents everywhere.
+- All tablet UI text goes through `apps/tablet/src/strings.rs` (Estonian). Portal text is in Estonian and English.
+- A shortcut with a known limit is marked `// shortcut: <limit>, <when to upgrade>`.
 
 ## Environment
 
 ### Portal
-- `DATABASE_URL` — PostgreSQL connection (default: `postgresql://or_user:or_password@localhost:5432/or_start_list`)
-- `NEXTAUTH_SECRET` — JWT signing key
+- `DATABASE_URL` — PostgreSQL connection
+- `AUTH_SECRET` — session signing key
+- `PORTAL_DEFAULT_ADMIN_USERNAME` / `PORTAL_DEFAULT_ADMIN_PASSWORD` — first admin, created only when no admin exists
+- `COMPETITOR_SOURCE_URL`, `COMPETITOR_CSV_SOURCE_URL` — the federation register downloads
 
-### Desktop
-- Device config (portalBaseUrl, apiKey, textScale) stored in local SQLite
-- SQLite database at `{app_data_dir}/or_start_list.sqlite`
-
-## Key Conventions
-
-- All cross-boundary types validated with Zod schemas in `@or/shared`
-- Desktop window is 1080x1920 (portrait, touchscreen-optimized)
-- Shared package must be built before desktop dev (`beforeDevCommand` handles this in Tauri config)
-- Device authentication uses hashed API keys (SHA256)
+### Tablet
+- Settings (portal URL, device token, text scale, selected event) live in the local SQLite database
+- Data directory: `{local app data}/or-start-list/` (`tablet.sqlite`, `journal.jsonl`, `backup/`, `app.lock`)

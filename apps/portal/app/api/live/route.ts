@@ -1,7 +1,6 @@
-import { asc, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { events, registrations } from "@/lib/db/schema";
+import { liveCount } from "@/lib/events";
 
 export const dynamic = "force-dynamic";
 
@@ -10,34 +9,12 @@ function todayInTallinn() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Tallinn" }).format(new Date());
 }
 
+// Public, for the screen at the finish (app/live/page.tsx).
 export async function GET() {
   try {
-    const today = todayInTallinn();
-
-    const [event] = await db
-      .select({ eventId: events.eventId, name: events.name })
-      .from(events)
-      .where(eq(events.startDate, today))
-      .orderBy(asc(events.createdAt), asc(events.eventId))
-      .limit(1);
-
-    if (!event) {
-      return NextResponse.json({ count: 0, eventName: null, eventId: null });
-    }
-
-    const [row] = await db
-      .select({
-        count: sql<number>`cast(count(${registrations.registrationId}) as int)`,
-      })
-      .from(registrations)
-      .where(eq(registrations.eventId, event.eventId));
-
-    return NextResponse.json({
-      count: row?.count ?? 0,
-      eventName: event.name,
-      eventId: event.eventId,
-    });
+    return NextResponse.json(await liveCount(db, todayInTallinn()));
   } catch {
-    return NextResponse.json({ count: 0, eventName: null, eventId: null, error: true });
+    // never a count of 0: the page keeps its last value and marks it stale
+    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
   }
 }

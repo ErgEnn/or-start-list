@@ -13,9 +13,9 @@ type EventFormValues = {
 
 type EventDetailPayload = {
   event: {
-    eventId: string;
+    id: string;
     name: string;
-    startDate: string | null;
+    eventDate: string;
   };
 };
 
@@ -44,7 +44,7 @@ export default function EventBasicInfoPage() {
     const payload = (await response.json()) as EventDetailPayload;
     const values = {
       name: payload.event.name,
-      date: payload.event.startDate ?? "",
+      date: payload.event.eventDate,
     };
     setFormValues(values);
     setEventName(payload.event.name);

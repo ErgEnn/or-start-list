@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { auditLog, devices } from "@/lib/db/schema";
+import { auditLog, deviceEvents, devices } from "@/lib/db/schema";
 import type { PairResponse } from "@/lib/sync/protocol";
 
 // protocol.md 3
@@ -87,6 +87,25 @@ export function listDevices(db: Db) {
     })
     .from(devices)
     .orderBy(asc(devices.name));
+}
+
+/** "Sync problems": the newest events that were stored but could not be applied (failed), or had nothing to apply to (skipped). */
+export function listSyncProblems(db: Db) {
+  return db
+    .select({
+      position: deviceEvents.position,
+      receivedAt: deviceEvents.receivedAt,
+      deviceName: devices.name,
+      type: deviceEvents.type,
+      status: deviceEvents.applyStatus,
+      note: deviceEvents.applyNote,
+      payload: deviceEvents.payload,
+    })
+    .from(deviceEvents)
+    .innerJoin(devices, eq(devices.id, deviceEvents.deviceId))
+    .where(inArray(deviceEvents.applyStatus, ["failed", "skipped"]))
+    .orderBy(desc(deviceEvents.position))
+    .limit(200);
 }
 
 /**

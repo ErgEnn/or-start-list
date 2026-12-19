@@ -1,59 +1,17 @@
-import { eq } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
-import { mapPreferences, sourceCompetitors } from "@/lib/db/schema";
-import { requireAdminSession } from "@/lib/session";
+import { NextResponse } from "next/server";
+import { db, writeTx } from "@/lib/db";
+import { listMapPreferences, saveMapPreference } from "@/lib/map-preferences";
+import { adminRoute } from "@/lib/session";
 
-type MapPreferenceRow = {
-  competitorId: string;
-  courseName: string;
-  waterproofMap: boolean;
-  eolNumber: string | null;
-  firstName: string | null;
-  lastName: string | null;
-  club: string | null;
-};
+export const GET = adminRoute(async () => NextResponse.json({ mapPreferences: await listMapPreferences(db) }));
 
-export async function GET() {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) return unauthorized;
-
-  const rows = await db
-    .select({
-      competitorId: mapPreferences.competitorId,
-      courseName: mapPreferences.courseName,
-      waterproofMap: mapPreferences.waterproofMap,
-      eolNumber: sourceCompetitors.eolNumber,
-      firstName: sourceCompetitors.firstName,
-      lastName: sourceCompetitors.lastName,
-      club: sourceCompetitors.club,
-    })
-    .from(mapPreferences)
-    .leftJoin(sourceCompetitors, eq(mapPreferences.competitorId, sourceCompetitors.competitorId));
-
-  return NextResponse.json({ mapPreferences: rows satisfies MapPreferenceRow[] }, { status: 200 });
-}
-
-export async function POST(request: NextRequest) {
-  const unauthorized = await requireAdminSession();
-  if (unauthorized) return unauthorized;
-
-  const body = await request.json();
-  const competitorId = (body.competitorId ?? "").trim();
-  const courseName = (body.courseName ?? "").trim();
-  const waterproofMap = body.waterproofMap === true;
-
-  if (!competitorId) {
-    return NextResponse.json({ error: "competitorId is required" }, { status: 400 });
+export const POST = adminRoute(async (request) => {
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const eolCode = typeof body?.eolCode === "string" ? body.eolCode.trim() : "";
+  const courseName = typeof body?.courseName === "string" ? body.courseName.trim() : "";
+  if (!eolCode) {
+    return NextResponse.json({ error: "eolCode is required" }, { status: 400 });
   }
-
-  await db
-    .insert(mapPreferences)
-    .values({ competitorId, courseName, waterproofMap })
-    .onConflictDoUpdate({
-      target: mapPreferences.competitorId,
-      set: { courseName, waterproofMap, updatedAt: new Date() },
-    });
-
+  await writeTx((tx) => saveMapPreference(tx, eolCode, courseName, body?.waterproofMap === true));
   return NextResponse.json({ ok: true }, { status: 201 });
-}
+});

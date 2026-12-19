@@ -1,9 +1,12 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { adminUsers } from "@/lib/db/schema";
-import { verifyPassword } from "@/lib/password";
+import { checkLogin } from "@/lib/login";
+
+// reaches the login form as `code`
+class TooManyAttempts extends CredentialsSignin {
+  code = "throttled";
+}
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   providers: [
@@ -12,21 +15,20 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         username: { label: "username", type: "text" },
         password: { label: "password", type: "password" },
       },
-      authorize: async (credentials) => {
+      authorize: async (credentials, request) => {
         const username = String(credentials?.username ?? "").trim();
         const password = String(credentials?.password ?? "");
         if (!username || !password) {
           return null;
         }
 
-        const user = await db
-          .select()
-          .from(adminUsers)
-          .where(eq(adminUsers.username, username))
-          .limit(1);
-
-        const admin = user[0];
-        if (!admin || !verifyPassword(password, admin.passwordSalt, admin.passwordHash)) {
+        // The last hop is the one our own reverse proxy added; without a proxy every caller shares one bucket.
+        const address = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "unknown";
+        const admin = await checkLogin(db, username, password, address);
+        if (admin === "throttled") {
+          throw new TooManyAttempts();
+        }
+        if (!admin) {
           return null;
         }
 

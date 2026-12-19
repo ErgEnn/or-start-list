@@ -28,7 +28,7 @@ export function LoginForm() {
 
     setIsPending(false);
     if (result?.error) {
-      setError(t("auth.invalid"));
+      setError(t(result.code === "throttled" ? "auth.throttled" : "auth.invalid"));
       return;
     }
     window.location.href = "/dashboard";

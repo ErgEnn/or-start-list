@@ -6,23 +6,23 @@ import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-client";
-import { formatEuro } from "@/lib/money";
+import { centsToEuros, eurosToCents, formatCents } from "@/lib/money";
 
 type CompetitionGroupRow = {
+  id: string;
   name: string;
   gender: "male" | "female" | null;
-  minYear: number | null;
-  maxYear: number | null;
-  price: number;
-  createdAt: string;
-  updatedAt: string;
+  minBirthYear: number | null;
+  maxBirthYear: number | null;
+  priceCents: number;
 };
 
+// the form works in euros; the API in cents
 type FormValues = {
   name: string;
   gender?: "male" | "female" | null;
-  minYear?: number | null;
-  maxYear?: number | null;
+  minBirthYear?: number | null;
+  maxBirthYear?: number | null;
   price: number;
 };
 
@@ -46,7 +46,7 @@ export default function CompetitionGroupsPage() {
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [messageApi, contextHolder] = message.useMessage();
   const [form] = Form.useForm<FormValues>();
 
@@ -62,25 +62,25 @@ export default function CompetitionGroupsPage() {
   }
 
   function openAddModal() {
-    setEditingName(null);
+    setEditingId(null);
     form.setFieldsValue({
       name: "",
       gender: null,
-      minYear: null,
-      maxYear: null,
+      minBirthYear: null,
+      maxBirthYear: null,
       price: 0,
     });
     setModalOpen(true);
   }
 
   function openEditModal(row: CompetitionGroupRow) {
-    setEditingName(row.name);
+    setEditingId(row.id);
     form.setFieldsValue({
       name: row.name,
       gender: row.gender,
-      minYear: row.minYear,
-      maxYear: row.maxYear,
-      price: row.price,
+      minBirthYear: row.minBirthYear,
+      maxBirthYear: row.maxBirthYear,
+      price: centsToEuros(row.priceCents),
     });
     setModalOpen(true);
   }
@@ -90,18 +90,18 @@ export default function CompetitionGroupsPage() {
     setSubmitting(true);
     try {
       const response = await fetch(
-        editingName
-          ? `/api/admin/competition-groups/${encodeURIComponent(editingName)}`
+        editingId
+          ? `/api/admin/competition-groups/${encodeURIComponent(editingId)}`
           : "/api/admin/competition-groups",
         {
-          method: editingName ? "PUT" : "POST",
+          method: editingId ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: values.name.trim(),
             gender: values.gender ?? null,
-            minYear: values.minYear ?? null,
-            maxYear: values.maxYear ?? null,
-            price: values.price,
+            minBirthYear: values.minBirthYear ?? null,
+            maxBirthYear: values.maxBirthYear ?? null,
+            priceCents: eurosToCents(values.price),
           }),
         },
       );
@@ -125,17 +125,17 @@ export default function CompetitionGroupsPage() {
     }
   }
 
-  async function handleDelete(name: string) {
+  async function handleDelete(id: string) {
     try {
-      const response = await fetch(`/api/admin/competition-groups/${encodeURIComponent(name)}`, { method: "DELETE" });
+      const response = await fetch(`/api/admin/competition-groups/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!response.ok) {
         throw new Error(`Delete failed (${response.status})`);
       }
       messageApi.success(t("competitionGroups.deleteSuccess"));
       await loadRows();
-      if (editingName === name) {
+      if (editingId === id) {
         setModalOpen(false);
-        setEditingName(null);
+        setEditingId(null);
         form.resetFields();
       }
     } catch {
@@ -158,24 +158,24 @@ export default function CompetitionGroupsPage() {
     },
     {
       title: t("competitionGroups.minYear"),
-      dataIndex: "minYear",
-      key: "minYear",
+      dataIndex: "minBirthYear",
+      key: "minBirthYear",
       width: 120,
       render: (value: number | null) => displayNumber(value),
     },
     {
       title: t("competitionGroups.maxYear"),
-      dataIndex: "maxYear",
-      key: "maxYear",
+      dataIndex: "maxBirthYear",
+      key: "maxBirthYear",
       width: 120,
       render: (value: number | null) => displayNumber(value),
     },
     {
       title: t("competitionGroups.price"),
-      dataIndex: "price",
-      key: "price",
+      dataIndex: "priceCents",
+      key: "priceCents",
       width: 140,
-      render: (value: number) => formatEuro(value),
+      render: (value: number) => formatCents(value),
     },
     {
       title: t("competitionGroups.actions"),
@@ -187,7 +187,7 @@ export default function CompetitionGroupsPage() {
           description={t("competitionGroups.deleteDescription")}
           okText={t("competitionGroups.delete")}
           cancelText={t("competitionGroups.cancel")}
-          onConfirm={() => handleDelete(row.name)}
+          onConfirm={() => handleDelete(row.id)}
         >
           <Button
             danger
@@ -225,7 +225,7 @@ export default function CompetitionGroupsPage() {
       <Card>
         <Table
           loading={loading}
-          rowKey={(row) => row.name}
+          rowKey={(row) => row.id}
           dataSource={rows}
           pagination={{ pageSize: 25 }}
           locale={{ emptyText: t("competitionGroups.empty") }}
@@ -238,7 +238,7 @@ export default function CompetitionGroupsPage() {
       </Card>
 
       <Modal
-        title={editingName ? t("competitionGroups.modalEditTitle") : t("competitionGroups.modalCreateTitle")}
+        title={editingId ? t("competitionGroups.modalEditTitle") : t("competitionGroups.modalCreateTitle")}
         open={modalOpen}
         onOk={handleSave}
         confirmLoading={submitting}
@@ -249,19 +249,19 @@ export default function CompetitionGroupsPage() {
             return;
           }
           setModalOpen(false);
-          setEditingName(null);
+          setEditingId(null);
           form.resetFields();
         }}
         footer={(_, { OkBtn, CancelBtn }) => (
           <div style={{ display: "flex", width: "100%", justifyContent: "space-between" }}>
             <span>
-              {editingName ? (
+              {editingId ? (
                 <Popconfirm
                   title={t("competitionGroups.deleteTitle")}
                   description={t("competitionGroups.deleteDescription")}
                   okText={t("competitionGroups.delete")}
                   cancelText={t("competitionGroups.cancel")}
-                  onConfirm={() => handleDelete(editingName)}
+                  onConfirm={() => handleDelete(editingId)}
                 >
                   <Button danger>{t("competitionGroups.delete")}</Button>
                 </Popconfirm>
@@ -293,7 +293,7 @@ export default function CompetitionGroupsPage() {
             />
           </Form.Item>
           <Space wrap style={{ width: "100%" }}>
-            <Form.Item label={t("competitionGroups.minYear")} name="minYear">
+            <Form.Item label={t("competitionGroups.minYear")} name="minBirthYear">
               <InputNumber
                 style={{ width: 180 }}
                 precision={0}
@@ -301,7 +301,7 @@ export default function CompetitionGroupsPage() {
                 min={0}
               />
             </Form.Item>
-            <Form.Item label={t("competitionGroups.maxYear")} name="maxYear">
+            <Form.Item label={t("competitionGroups.maxYear")} name="maxBirthYear">
               <InputNumber
                 style={{ width: 180 }}
                 precision={0}
@@ -309,19 +309,18 @@ export default function CompetitionGroupsPage() {
                 min={0}
               />
             </Form.Item>
-            <Form.Item
-              label={t("competitionGroups.price")}
-              name="price"
-              rules={[{ required: true, message: t("competitionGroups.priceRequired") }]}
-            >
+            <Form.Item label={t("competitionGroups.price")} required>
               <Space.Compact>
                 <Input style={{ width: 40, pointerEvents: "none", textAlign: "center" }} value="€" readOnly tabIndex={-1} />
-                <InputNumber
-                  style={{ width: 140 }}
-                  precision={2}
-                  min={0}
-                  placeholder={t("competitionGroups.price")}
-                />
+                {/* the field itself, so that the form's value reaches the number input (it showed empty when editing) */}
+                <Form.Item name="price" noStyle rules={[{ required: true, message: t("competitionGroups.priceRequired") }]}>
+                  <InputNumber
+                    style={{ width: 140 }}
+                    precision={2}
+                    min={0}
+                    placeholder={t("competitionGroups.price")}
+                  />
+                </Form.Item>
               </Space.Compact>
             </Form.Item>
           </Space>

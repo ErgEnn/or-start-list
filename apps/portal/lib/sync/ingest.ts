@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { ZodError } from "zod";
 import type { Db } from "@/lib/db";
 import {
@@ -26,6 +26,28 @@ type Context = {
   /** tablet clock: stored for display, never compared */
   at: Date;
 };
+
+// Applying an event gives every row it addresses a new rev, even when nothing in the row changes
+// (protocol.md 4.4): the tablet holds a downloaded row back until its own event for that row is
+// acknowledged, and only a higher rev sends the row again. This is the one place that writes
+// updated_at by hand: the new value is what makes the bump_rev() trigger fire, and the trigger
+// then replaces it.
+const touched = { updatedAt: sql`clock_timestamp()` };
+
+// jsonb and text cannot hold U+0000. An event that could never be stored would answer 500 for
+// good and block every upload after it.
+export function stripNul<T>(value: T): T {
+  if (typeof value === "string") {
+    return value.replaceAll("\0", "") as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripNul) as T;
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [stripNul(key), stripNul(item)])) as T;
+  }
+  return value;
+}
 
 /**
  * Stores and applies one upload (protocol.md 4.3 and 4.4) and returns the stream's head, which is
@@ -80,7 +102,9 @@ export async function ingestEvents(tx: Db, deviceId: string, streamId: string, e
     ).map((row) => row.id),
   );
 
-  for (const [index, event] of events.entries()) {
+  for (const [index, sent] of events.entries()) {
+    // what is stored is what is applied
+    const event = stripNul(sent);
     if (event.seq <= head) {
       if (stored.get(event.seq) !== event.id) {
         throw new StreamForkedError();
@@ -174,14 +198,14 @@ const handlers: { [T in EventType]: (context: Context, payload: EventPayload<T>)
     await tx
       .insert(registrations)
       .values({ eventId: payload.eventId, eolCode: payload.competitorId, registeredAt: at, ...state })
-      .onConflictDoUpdate({ target: [registrations.eventId, registrations.eolCode], set: state });
+      .onConflictDoUpdate({ target: [registrations.eventId, registrations.eolCode], set: { ...state, ...touched } });
     return { status: "applied" };
   },
 
   async "registration.cancelled"({ tx, deviceId, position, at }, payload) {
     const cancelled = await tx
       .update(registrations)
-      .set({ cancelledAt: at, changedAt: at, deviceId, lastDeviceEventPosition: position })
+      .set({ cancelledAt: at, changedAt: at, deviceId, lastDeviceEventPosition: position, ...touched })
       .where(and(eq(registrations.eventId, payload.eventId), eq(registrations.eolCode, payload.competitorId)))
       .returning({ eolCode: registrations.eolCode });
     return cancelled.length > 0 ? { status: "applied" } : { status: "skipped", note: "No such registration" };
@@ -201,21 +225,21 @@ const handlers: { [T in EventType]: (context: Context, payload: EventPayload<T>)
       await tx.update(competitors).set({ deletedAt: null, sourceFirstSeenAt: null }).where(eq(competitors.eolCode, eolCode));
     }
 
-    // The register's values are never touched. Where the desk disagrees, a correction says so.
-    if (payload.gender && payload.gender !== existing?.gender) {
-      await putCorrection(context, eolCode, "gender", payload.gender, existing?.gender ?? null, "open");
-    }
-    const birthYear = payload.birthYear?.toString();
-    if (birthYear && birthYear !== existing?.birthDate?.slice(0, 4)) {
-      await putCorrection(context, eolCode, "birth", birthYear, existing?.birthDate ?? null, "open");
-    }
+    // The register's values are never touched. What the desk said goes beside them, as corrections.
+    await putCorrections(context, eolCode, existing, payload.gender, payload.birthYear?.toString() ?? null);
 
-    const claimed = await tx
-      .update(reservedCodes)
-      .set({ claimedAt: at, claimedByDevice: deviceId })
-      .where(and(eq(reservedCodes.code, eolCode), isNull(reservedCodes.claimedAt)))
-      .returning({ code: reservedCodes.code });
-    return payload.reserved && claimed.length === 0
+    const [reserved] = await tx
+      .select({ claimedAt: reservedCodes.claimedAt })
+      .from(reservedCodes)
+      .where(eq(reservedCodes.code, eolCode));
+    const claims = reserved && !reserved.claimedAt;
+    if (reserved) {
+      await tx
+        .update(reservedCodes)
+        .set({ ...(claims ? { claimedAt: at, claimedByDevice: deviceId } : {}), ...touched })
+        .where(eq(reservedCodes.code, eolCode));
+    }
+    return payload.reserved && !claims
       ? { status: "applied", note: "The reserved code was already claimed or is not on the list" }
       : { status: "applied" };
   },
@@ -227,15 +251,7 @@ const handlers: { [T in EventType]: (context: Context, payload: EventPayload<T>)
       .select({ gender: competitors.gender, birthDate: competitors.birthDate })
       .from(competitors)
       .where(eq(competitors.eolCode, eolCode));
-    if (payload.gender) {
-      const agrees = payload.gender === official.gender;
-      await putCorrection(context, eolCode, "gender", payload.gender, official.gender, agrees ? "resolved" : "open");
-    }
-    if (payload.birth) {
-      // a year-only correction agrees with any date in that year
-      const agrees = official.birthDate?.startsWith(payload.birth) ?? false;
-      await putCorrection(context, eolCode, "birth", payload.birth, official.birthDate, agrees ? "resolved" : "open");
-    }
+    await putCorrections(context, eolCode, official, payload.gender, payload.birth);
     return { status: "applied" };
   },
 
@@ -248,25 +264,61 @@ const handlers: { [T in EventType]: (context: Context, payload: EventPayload<T>)
       })
       .from(paymentGroups)
       .where(eq(paymentGroups.id, payload.paymentGroupId));
-    if (!group || group.deletedAt) {
-      return { status: "skipped", note: "The payment group is unknown or deleted" };
-    }
-    if (group.autoFromRegistrations || group.usesVouchers) {
-      return { status: "skipped", note: "The payment group does not take members from the desk" };
+    const skipped =
+      !group || group.deletedAt
+        ? "The payment group is unknown or deleted"
+        : group.autoFromRegistrations || group.usesVouchers
+          ? "The payment group does not take members from the desk"
+          : null;
+    if (skipped) {
+      // a member row left from before is still sent again
+      await tx
+        .update(paymentGroupMembers)
+        .set(touched)
+        .where(
+          and(
+            eq(paymentGroupMembers.paymentGroupId, payload.paymentGroupId),
+            eq(paymentGroupMembers.eolCode, payload.competitorId),
+          ),
+        );
+      return { status: "skipped", note: skipped };
     }
     await tx
       .insert(paymentGroupMembers)
       .values({ paymentGroupId: payload.paymentGroupId, eolCode: payload.competitorId })
       .onConflictDoUpdate({
         target: [paymentGroupMembers.paymentGroupId, paymentGroupMembers.eolCode],
-        // a removed member comes back as the desk added them: without a price of their own
-        set: { deletedAt: null, priceOverrideCents: null },
-        // a current member is left alone
-        setWhere: isNotNull(paymentGroupMembers.deletedAt),
+        set: {
+          // a removed member comes back as the desk added them: without a price of their own.
+          // A current member keeps theirs.
+          priceOverrideCents: sql`case when ${paymentGroupMembers.deletedAt} is null then ${paymentGroupMembers.priceOverrideCents} end`,
+          deletedAt: null,
+          ...touched,
+        },
       });
     return { status: "applied" };
   },
 };
+
+// A correction row for each value the desk gave, also when the register already says the same:
+// that one is stored as resolved, which tells the tablet to drop its own copy (protocol.md 4.4).
+async function putCorrections(
+  context: Context,
+  eolCode: string,
+  official: { gender: string | null; birthDate: string | null } | undefined,
+  gender: string | null,
+  birth: string | null,
+) {
+  if (gender) {
+    const agrees = gender === official?.gender;
+    await putCorrection(context, eolCode, "gender", gender, official?.gender ?? null, agrees ? "resolved" : "open");
+  }
+  if (birth) {
+    // a year alone agrees with any date in that year
+    const agrees = official?.birthDate?.startsWith(birth) ?? false;
+    await putCorrection(context, eolCode, "birth", birth, official?.birthDate ?? null, agrees ? "resolved" : "open");
+  }
+}
 
 // One correction per competitor and field: a newer one replaces the value and reopens it.
 async function putCorrection(
@@ -290,5 +342,8 @@ async function putCorrection(
   await tx
     .insert(competitorCorrections)
     .values({ eolCode, field, ...correction })
-    .onConflictDoUpdate({ target: [competitorCorrections.eolCode, competitorCorrections.field], set: correction });
+    .onConflictDoUpdate({
+      target: [competitorCorrections.eolCode, competitorCorrections.field],
+      set: { ...correction, ...touched },
+    });
 }

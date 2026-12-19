@@ -1,5 +1,9 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    if (process.env.NODE_ENV === "production" && !process.env.DATABASE_URL) {
+      console.error("FATAL: DATABASE_URL is not set.");
+      process.exit(1);
+    }
     const { migrate } = await import("drizzle-orm/node-postgres/migrator");
     const { connection } = await import("@/lib/db/connection");
     const { bootstrapAdminUser } = await import("@/lib/admin-user");
@@ -14,17 +18,10 @@ export async function register() {
     }
 
     try {
-      const { startSourceCompetitorImportScheduler } = await import("@/lib/source-competitor-scheduler");
-      await startSourceCompetitorImportScheduler();
+      const { startSourceCompetitorImports } = await import("@/lib/source-competitor-scheduler");
+      startSourceCompetitorImports();
     } catch (error) {
-      console.error("Failed to start source competitor scheduler; manual imports remain available:", error);
-    }
-
-    try {
-      const { startSourceCompetitorCsvPoller } = await import("@/lib/source-competitor-poller");
-      startSourceCompetitorCsvPoller();
-    } catch (error) {
-      console.error("Failed to start CSV competitor poller:", error);
+      console.error("Failed to start the competitor imports; manual imports remain available:", error);
     }
   }
 }

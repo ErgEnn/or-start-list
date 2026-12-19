@@ -1,4 +1,4 @@
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
@@ -14,18 +14,20 @@ WORKDIR /app
 COPY . .
 RUN pnpm --filter @or/portal build
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
-COPY --from=builder /app/apps/portal/.next/standalone ./
-COPY --from=builder /app/apps/portal/.next/static ./apps/portal/.next/static
+# owned by the user the server runs as: Next writes its cache under .next
+COPY --from=builder --chown=node:node /app/apps/portal/.next/standalone ./
+COPY --from=builder --chown=node:node /app/apps/portal/.next/static ./apps/portal/.next/static
 # The SQL migrations are read from disk at start-up; Next's standalone output does not include them.
-COPY --from=builder /app/apps/portal/drizzle ./apps/portal/drizzle
+COPY --from=builder --chown=node:node /app/apps/portal/drizzle ./apps/portal/drizzle
 ENV MIGRATIONS_DIR=/app/apps/portal/drizzle
 
+USER node
 EXPOSE 3000
 
 CMD ["node", "apps/portal/server.js"]

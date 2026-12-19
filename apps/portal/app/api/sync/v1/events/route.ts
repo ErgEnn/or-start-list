@@ -3,7 +3,7 @@ import { db, writeTx, type Db } from "@/lib/db";
 import { devices } from "@/lib/db/schema";
 import { authenticateDevice } from "@/lib/devices";
 import { syncHeads } from "@/lib/sync/changes";
-import { ingestEvents, StreamForkedError } from "@/lib/sync/ingest";
+import { ingestEvents, StreamForkedError, stripNul } from "@/lib/sync/ingest";
 import { pushRequestSchema, syncError, type PushResponse } from "@/lib/sync/protocol";
 
 // protocol.md 4
@@ -35,7 +35,8 @@ export async function POST(request: Request) {
     const issue = parsed.error.issues[0];
     return syncError(400, "bad_request", `${issue.path.join(".")}: ${issue.message}`);
   }
-  const body = parsed.data;
+  // PostgreSQL text cannot hold NUL; one in lastError or app would fail every upload from that tablet
+  const body = stripNul(parsed.data);
   if (body.events.length > MAX_EVENTS) {
     return tooLarge();
   }

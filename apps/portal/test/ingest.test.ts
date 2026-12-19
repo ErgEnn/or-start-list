@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { beforeEach, expect, it } from "vitest";
 import { db, writeTx } from "@/lib/db";
 import {
@@ -13,6 +13,7 @@ import {
   reservedCodes,
   syncMeta,
 } from "@/lib/db/schema";
+import { changesSince } from "@/lib/sync/changes";
 import { ingestEvents, StreamForkedError } from "@/lib/sync/ingest";
 import type { DeviceEvent, EventPayload, EventType } from "@/lib/sync/protocol";
 import { resetData } from "./harness";
@@ -294,7 +295,11 @@ it("competitor.added for a code the register has leaves the register's data alon
   ]);
 
   expect([await competitor("100"), await competitor("101")]).toEqual(before);
-  expect(await corrections("100")).toEqual([]);
+  // the desk agrees with the register: the rows are there, already resolved
+  expect(await corrections("100")).toEqual([
+    { field: "birth", value: "1987", status: "resolved", before: "1987-04-12" },
+    { field: "gender", value: "female", status: "resolved", before: "female" },
+  ]);
   // the collision is in front of an admin
   expect(await corrections("101")).toEqual([
     { field: "birth", value: "1971", status: "open", before: "1970-01-31" },
@@ -370,7 +375,7 @@ it("competitor.corrected for an unknown competitor creates a bare row first", as
   ]);
 });
 
-it("group.memberAdded adds a member, brings back a removed one and leaves a current one alone", async () => {
+it("group.memberAdded adds a member, brings back a removed one and keeps a current one's price", async () => {
   const [group] = await writeTx(async (tx) => {
     const created = await tx.insert(paymentGroups).values({ name: "Kool nr 7" }).returning();
     await tx.insert(paymentGroupMembers).values([
@@ -394,8 +399,8 @@ it("group.memberAdded adds a member, brings back a removed one and leaves a curr
     ["new", null, null],
     ["removed", null, null],
   ]);
-  // untouched means no new revision either
-  expect(members.filter((member) => member.eolCode === "current")).toEqual(before);
+  // unchanged, but sent to tablets again
+  expect(members[0].rev).toBeGreaterThan(before[0].rev);
 });
 
 it("group.memberAdded is skipped for a group that is deleted, unknown, automatic or works with vouchers", async () => {
@@ -418,4 +423,91 @@ it("group.memberAdded is skipped for a group that is deleted, unknown, automatic
   expect(rows.map((row) => row.applyStatus)).toEqual(["skipped", "skipped", "skipped", "skipped"]);
   expect(rows.every((row) => row.applyNote)).toBe(true);
   expect(await db.select().from(paymentGroupMembers)).toEqual([]);
+});
+
+// ---- what tablets get back (protocol.md 4.4) ----
+
+it("gives every row an event addresses a new rev, even when the event changes nothing", async () => {
+  const [group] = await writeTx(async (tx) => {
+    await tx.insert(reservedCodes).values({ code: "100" });
+    return tx.insert(paymentGroups).values({ name: "Kool nr 7" }).returning();
+  });
+  const batch = (seq: number) => [
+    event(seq, "competitor.added", { competitorId: "100", birthYear: 2012, gender: null, reserved: true }),
+    event(seq + 1, "competitor.corrected", { competitorId: "100", gender: "female", birth: null }),
+    event(seq + 2, "group.memberAdded", { paymentGroupId: group.id, competitorId: "100" }),
+    saved(seq + 3, "100"),
+  ];
+  // everything but the revision and what records the event itself
+  const rows = async () => {
+    const found = {
+      registration: await registration("100"),
+      corrections: await db.select().from(competitorCorrections).orderBy(asc(competitorCorrections.field)),
+      member: (await db.select().from(paymentGroupMembers))[0],
+      reservedCode: (await db.select().from(reservedCodes))[0],
+    };
+    const all = [found.registration, ...found.corrections, found.member, found.reservedCode];
+    return {
+      revs: all.map((row) => row.rev),
+      data: all.map(({ rev: _rev, updatedAt: _updatedAt, ...row }) => ({ ...row, lastDeviceEventPosition: 0, deviceEventPosition: 0 })),
+    };
+  };
+
+  await upload(batch(1));
+  const before = await rows();
+  await upload(batch(5));
+  const again = await rows();
+  expect(again.data).toEqual(before.data);
+  expect(again.revs).toHaveLength(5);
+  again.revs.forEach((rev, index) => expect(rev, `row ${index}`).toBeGreaterThan(before.revs[index]));
+
+  // cancelling twice, and a member of a group that no longer takes members
+  await writeTx((tx) => tx.update(paymentGroups).set({ deletedAt: new Date() }));
+  const cancel = (seq: number) => event(seq, "registration.cancelled", { eventId: EVENT, competitorId: "100" });
+  await upload([cancel(9)]);
+  const cancelled = await rows();
+  await upload([cancel(10), event(11, "group.memberAdded", { paymentGroupId: group.id, competitorId: "100" })]);
+  const last = await rows();
+  expect((await statuses()).slice(-2)).toEqual(["applied", "skipped"]);
+  expect(last.revs[0]).toBeGreaterThan(cancelled.revs[0]);
+  expect(last.revs[3]).toBeGreaterThan(cancelled.revs[3]);
+});
+
+it("sends a deleted correction row when the desk's value equals the register's", async () => {
+  await writeTx((tx) =>
+    tx.insert(competitors).values({ eolCode: "100", gender: "female", birthDate: "1987-04-12", sourceFirstSeenAt: new Date() }),
+  );
+  const since = (await competitor("100")).rev;
+  await upload([
+    event(1, "competitor.added", { competitorId: "100", birthYear: 1987, gender: null, reserved: false }),
+    event(2, "competitor.corrected", { competitorId: "100", gender: "female", birth: null }),
+  ]);
+  const { rows } = await changesSince(db, "core", since, 1000);
+  expect(rows.map((row) => [row.c, row.del, row.body])).toEqual([
+    ["correction", true, { competitorId: "100", field: "birth", value: "1987" }],
+    ["correction", true, { competitorId: "100", field: "gender", value: "female" }],
+  ]);
+});
+
+// ---- what cannot be stored ----
+
+it("stores an event without its NUL characters instead of failing the upload for good", async () => {
+  await expect(db.execute(sql`select ${'{"a":"\\u0000"}'}::jsonb`)).rejects.toThrow();
+
+  const first = saved(1, "1\u000000");
+  Object.assign(first.payload, { "no\u0000te": ["x\u0000y", { deep: "\u0000" }] });
+  const batch = [first, { id: randomUUID(), seq: 2, atMs: AT, type: "registration.\u0000saved", payload: {} }, saved(3, "101")];
+  expect(await upload(batch)).toBe(3);
+
+  const rows = await stored();
+  expect(rows.map((row) => [row.type, row.applyStatus])).toEqual([
+    ["registration.saved", "applied"],
+    ["registration.saved", "failed"],
+    ["registration.saved", "applied"],
+  ]);
+  expect(rows[0].payload).toMatchObject({ competitorId: "100", note: ["xy", { deep: "" }] });
+  expect(await registration("100")).toBeDefined();
+  // sent again, it is the event already stored
+  expect(await upload(batch)).toBe(3);
+  expect(await stored()).toHaveLength(3);
 });

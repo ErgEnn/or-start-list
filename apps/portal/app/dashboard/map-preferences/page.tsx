@@ -7,15 +7,15 @@ import * as XLSX from "xlsx";
 import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CompetitorRow } from "@/lib/competitors-indexed-db";
 import { useCompetitorSearch } from "@/lib/hooks/use-competitor-search";
 import { useT } from "@/lib/i18n-client";
 
+type CompetitorRow = ReturnType<typeof useCompetitorSearch>["filteredRows"][number];
+
 type MapPreferenceCompetitor = {
-  competitorId: string;
+  eolCode: string;
   courseName: string;
   waterproofMap: boolean;
-  eolNumber: string | null;
   firstName: string | null;
   lastName: string | null;
   club: string | null;
@@ -50,14 +50,14 @@ export default function MapPreferencesPage() {
 
   const { filteredRows: filteredAvailableCompetitors, searchInput, setSearchInput } =
     useCompetitorSearch({
-      excludedCompetitorIds: members.map((m) => m.competitorId),
+      excludedCompetitorIds: members.map((m) => m.eolCode),
     });
 
   async function addCompetitor(item: CompetitorRow) {
     const response = await fetch("/api/admin/map-preferences", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ competitorId: item.competitorId, courseName: "", waterproofMap: false }),
+      body: JSON.stringify({ eolCode: item.eolNumber, courseName: "", waterproofMap: false }),
     });
     if (!response.ok) {
       apiMessage.error(t("mapPreferences.saveError"));
@@ -66,9 +66,9 @@ export default function MapPreferencesPage() {
     await loadMembers();
   }
 
-  async function removeCompetitor(competitorId: string) {
+  async function removeCompetitor(eolCode: string) {
     const response = await fetch(
-      `/api/admin/map-preferences/${encodeURIComponent(competitorId)}`,
+      `/api/admin/map-preferences/${encodeURIComponent(eolCode)}`,
       { method: "DELETE" },
     );
     if (!response.ok) {
@@ -78,10 +78,10 @@ export default function MapPreferencesPage() {
     await loadMembers();
   }
 
-  async function patchCompetitor(competitorId: string, data: { courseName?: string; waterproofMap?: boolean }) {
-    setMembers((prev) => prev.map((m) => m.competitorId === competitorId ? { ...m, ...data } : m));
+  async function patchCompetitor(eolCode: string, data: { courseName?: string; waterproofMap?: boolean }) {
+    setMembers((prev) => prev.map((m) => m.eolCode === eolCode ? { ...m, ...data } : m));
     const response = await fetch(
-      `/api/admin/map-preferences/${encodeURIComponent(competitorId)}`,
+      `/api/admin/map-preferences/${encodeURIComponent(eolCode)}`,
       {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -98,7 +98,7 @@ export default function MapPreferencesPage() {
   const [editingCourseValue, setEditingCourseValue] = useState("");
 
   function startEditCourse(row: MapPreferenceCompetitor) {
-    setEditingCourseId(row.competitorId);
+    setEditingCourseId(row.eolCode);
     setEditingCourseValue(row.courseName);
   }
 
@@ -107,10 +107,10 @@ export default function MapPreferencesPage() {
     setEditingCourseValue("");
   }
 
-  function saveCourse(competitorId: string) {
+  function saveCourse(eolCode: string) {
     setEditingCourseId(null);
     setEditingCourseValue("");
-    void patchCompetitor(competitorId, { courseName: editingCourseValue });
+    void patchCompetitor(eolCode, { courseName: editingCourseValue });
   }
 
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -149,7 +149,7 @@ export default function MapPreferencesPage() {
 
   function exportExcel() {
     const data = members.map((c) => ({
-      [t("competitors.eolNumber")]: c.eolNumber ?? "",
+      [t("competitors.eolNumber")]: c.eolCode,
       [t("competitors.firstName")]: c.firstName ?? "",
       [t("competitors.lastName")]: c.lastName ?? "",
       [t("mapPreferences.courseName")]: c.courseName,
@@ -162,7 +162,7 @@ export default function MapPreferencesPage() {
   }
 
   const memberColumns: ColumnsType<MapPreferenceCompetitor> = [
-    { title: t("competitors.eolNumber"), dataIndex: "eolNumber", key: "eolNumber", width: 120 },
+    { title: t("competitors.eolNumber"), dataIndex: "eolCode", key: "eolCode", width: 120 },
     {
       title: t("competitors.fullName"),
       key: "name",
@@ -174,16 +174,16 @@ export default function MapPreferencesPage() {
       key: "courseName",
       width: 230,
       render: (_, row) =>
-        editingCourseId === row.competitorId ? (
+        editingCourseId === row.eolCode ? (
           <Space.Compact size="small">
             <Input
               autoFocus
               value={editingCourseValue}
               style={{ width: 150 }}
               onChange={(e) => setEditingCourseValue(e.target.value)}
-              onPressEnter={() => saveCourse(row.competitorId)}
+              onPressEnter={() => saveCourse(row.eolCode)}
             />
-            <Button size="small" icon={<CheckOutlined />} onClick={() => saveCourse(row.competitorId)} />
+            <Button size="small" icon={<CheckOutlined />} onClick={() => saveCourse(row.eolCode)} />
             <Button size="small" icon={<CloseOutlined />} onClick={cancelEditCourse} />
           </Space.Compact>
         ) : (
@@ -200,7 +200,7 @@ export default function MapPreferencesPage() {
       render: (_, row) => (
         <Switch
           checked={row.waterproofMap}
-          onChange={(checked) => patchCompetitor(row.competitorId, { waterproofMap: checked })}
+          onChange={(checked) => patchCompetitor(row.eolCode, { waterproofMap: checked })}
         />
       ),
     },
@@ -209,7 +209,7 @@ export default function MapPreferencesPage() {
       key: "actions",
       width: 100,
       render: (_, row) => (
-        <Button size="small" danger onClick={() => removeCompetitor(row.competitorId)}>
+        <Button size="small" danger onClick={() => removeCompetitor(row.eolCode)}>
           {t("mapPreferences.removeCompetitor")}
         </Button>
       ),
@@ -278,7 +278,7 @@ export default function MapPreferencesPage() {
       >
         <Table
           loading={loading}
-          rowKey={(row) => row.competitorId}
+          rowKey={(row) => row.eolCode}
           dataSource={members}
           pagination={{ pageSize: 25 }}
           columns={memberColumns}

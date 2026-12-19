@@ -1,7 +1,7 @@
 "use client";
 
-import { CalendarOutlined, CompassOutlined, DesktopOutlined, FileTextOutlined, HomeOutlined, LogoutOutlined, TableOutlined, TagOutlined, TeamOutlined } from "@ant-design/icons";
-import { Button, Layout, Menu, Select, Space } from "antd";
+import { CalendarOutlined, CompassOutlined, DesktopOutlined, EditOutlined, FileTextOutlined, HomeOutlined, LogoutOutlined, TableOutlined, TagOutlined, TeamOutlined } from "@ant-design/icons";
+import { Badge, Button, Layout, Menu, Select, Space } from "antd";
 import Title from "antd/es/typography/Title";
 import { signOut } from "next-auth/react";
 import Link from "next/link";
@@ -21,6 +21,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const t = useT();
   const { locale, setLocale } = useLocale();
+
+  // open desk corrections, for the menu; the corrections page announces its changes
+  const [openCorrections, setOpenCorrections] = React.useState(0);
+  React.useEffect(() => {
+    const load = () =>
+      fetch("/api/admin/corrections?tab=open", { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload) => payload && setOpenCorrections(payload.rows.length))
+        .catch(() => undefined);
+    load();
+    window.addEventListener("corrections-changed", load);
+    return () => window.removeEventListener("corrections-changed", load);
+  }, [pathname]);
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -44,6 +57,15 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               key: "/dashboard/competitors",
               icon: <TableOutlined />,
               label: <Link href="/dashboard/competitors">{t("nav.competitors")}</Link>,
+            },
+            {
+              key: "/dashboard/corrections",
+              icon: <EditOutlined />,
+              label: (
+                <Link href="/dashboard/corrections">
+                  {t("nav.corrections")} <Badge count={openCorrections} size="small" />
+                </Link>
+              ),
             },
             {
               key: "/dashboard/payment-groups",

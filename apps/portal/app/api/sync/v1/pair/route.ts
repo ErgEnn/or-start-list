@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { pairDevice } from "@/lib/devices";
+import { stripNul } from "@/lib/sync/ingest";
 import { pairRequestSchema, syncError } from "@/lib/sync/protocol";
 
 // Failed attempts per address, in memory: enough to stop guessing at an 8-character code.
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
     return syncError(400, "bad_request", "Malformed pairing request");
   }
 
-  const paired = await pairDevice(db, body.data.code, body.data.app);
+  const paired = await pairDevice(db, body.data.code, stripNul(body.data.app));
   if (!paired) {
     const entry = failures.get(address) ?? { count: 0, resetAt: now + WINDOW_MS };
     entry.count += 1;

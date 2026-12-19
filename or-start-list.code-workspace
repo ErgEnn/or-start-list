@@ -5,8 +5,8 @@
       "path": "apps"
     },
     {
-      "name": "packages",
-      "path": "packages"
+      "name": "crates",
+      "path": "crates"
     },
     {
       "name": "docs",

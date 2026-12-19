@@ -1,9 +1,10 @@
 "use client";
 
-import { Button, Card, Form, Input, Popconfirm, Space, Statistic, Table, message } from "antd";
+import { Button, Card, Form, Input, InputNumber, Popconfirm, Space, Statistic, Table, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
+import type { JSONContent } from "@tiptap/react";
 import { useCallback, useEffect, useState } from "react";
 import { SimpleEditor } from "@/components/tiptap-templates/simple/simple-editor";
 import { useT } from "@/lib/i18n-client";
@@ -11,20 +12,24 @@ import { useT } from "@/lib/i18n-client";
 type InfoPageRow = {
   id: string;
   title: string;
-  content: string;
-  createdAt: string;
+  // a Tiptap JSON document
+  doc: JSONContent;
+  sortOrder: number;
   updatedAt: string;
 };
+
+// what the editor holds before anything is typed
+const EMPTY_DOC: JSONContent = { type: "doc", content: [{ type: "paragraph" }] };
 
 export default function InfoPagesPage() {
   const t = useT();
   const [rows, setRows] = useState<InfoPageRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [editing, setEditing] = useState<{ id: string | null; content: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; doc: JSONContent } | null>(null);
   const [editorKey, setEditorKey] = useState(0);
   const [messageApi, contextHolder] = message.useMessage();
-  const [form] = Form.useForm<{ title: string }>();
+  const [form] = Form.useForm<{ title: string; sortOrder: number }>();
 
   async function loadRows() {
     setLoading(true);
@@ -38,15 +43,16 @@ export default function InfoPagesPage() {
   }
 
   function openAdd() {
-    form.setFieldsValue({ title: "" });
+    // a new page goes last
+    form.setFieldsValue({ title: "", sortOrder: Math.max(0, ...rows.map((row) => row.sortOrder + 1)) });
     setEditorKey((k) => k + 1);
-    setEditing({ id: null, content: "" });
+    setEditing({ id: null, doc: EMPTY_DOC });
   }
 
   function openEdit(row: InfoPageRow) {
-    form.setFieldsValue({ title: row.title });
+    form.setFieldsValue({ title: row.title, sortOrder: row.sortOrder });
     setEditorKey((k) => k + 1);
-    setEditing({ id: row.id, content: row.content });
+    setEditing({ id: row.id, doc: row.doc });
   }
 
   function closeEditor() {
@@ -54,8 +60,8 @@ export default function InfoPagesPage() {
     form.resetFields();
   }
 
-  const handleContentChange = useCallback((html: string) => {
-    setEditing((prev) => prev ? { ...prev, content: html } : prev);
+  const handleContentChange = useCallback((doc: JSONContent) => {
+    setEditing((prev) => prev ? { ...prev, doc } : prev);
   }, []);
 
   async function handleSave() {
@@ -67,7 +73,7 @@ export default function InfoPagesPage() {
         {
           method: editing?.id ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: values.title.trim(), content: editing?.content ?? "" }),
+          body: JSON.stringify({ title: values.title.trim(), sortOrder: values.sortOrder, doc: editing?.doc ?? EMPTY_DOC }),
         },
       );
       if (!response.ok) {
@@ -104,6 +110,7 @@ export default function InfoPagesPage() {
   }, []);
 
   const columns: ColumnsType<InfoPageRow> = [
+    { title: t("infoPages.sortOrder"), dataIndex: "sortOrder", key: "sortOrder", width: 120 },
     { title: t("infoPages.pageTitle"), dataIndex: "title", key: "title" },
     {
       title: t("infoPages.updatedAt"),
@@ -153,8 +160,16 @@ export default function InfoPagesPage() {
                 >
                   <Input autoFocus />
                 </Form.Item>
+                <Form.Item
+                  label={t("infoPages.sortOrder")}
+                  name="sortOrder"
+                  extra={t("infoPages.sortOrderHint")}
+                  rules={[{ required: true, message: t("infoPages.sortOrder") }]}
+                >
+                  <InputNumber min={0} max={9999} precision={0} />
+                </Form.Item>
                 <Form.Item label={t("infoPages.pageContent")}>
-                  <SimpleEditor key={editorKey} initialContent={editing.content} onContentChange={handleContentChange} />
+                  <SimpleEditor key={editorKey} initialContent={editing.doc} onContentChange={handleContentChange} />
                 </Form.Item>
               </Form>
               <Space style={{ marginTop: 8 }}>
