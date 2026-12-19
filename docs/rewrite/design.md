@@ -181,6 +181,12 @@ Each is a deliberate difference from the old app. Each is a few lines to flip.
 9. **A map-preference course is locked (as before), but the competition group can still be changed.**
 10. **The wrong-date warning is asked once, when the event is picked**, and then shown as an amber header, instead of at every save.
 11. **Desk corrections to gender and birth date override the official register** on the tablet and in the portal until the register agrees or an admin dismisses the correction.
+12. **Deleting an event in the portal no longer destroys anything.** The event and its courses are hidden; its registrations stay, and an event that has registrations can be restored from the events page.
+13. **Payment group members and map preferences imported from a file are applied as a difference.** People left out of the file are removed from the group (with their unused vouchers); unchanged rows are not touched. For a voucher group the second column is the number of vouchers to give, and it is given *again* on every import of the same file.
+14. **The register import removes people who have left the register** (hidden, not destroyed). A download that would remove more than a tenth of the directory is refused as broken.
+15. **Info pages are stored as a structured document**, not HTML, and the editor lost code blocks, task lists, superscript and subscript. Old pages are not converted.
+16. **The live count page keeps the last count when the server cannot be reached** (greyed) instead of showing 0, and shows when a tablet was last in contact.
+17. **Course order is set in the portal** (up and down buttons) and the tablet shows courses in that order.
 
 ## 10. Open questions for the owner
 
@@ -188,6 +194,9 @@ Each is a deliberate difference from the old app. Each is a few lines to flip.
 2. **Should a map-preference course stay locked?** The UX report suggests preselecting it but letting staff change it.
 3. **Can one payment group mix "always covered" members and voucher members?** The design makes it one or the other per group. If you need both in one group today, say so.
 4. **Does the portal run on HTTPS?** The tablet accepts plain HTTP but warns, because the device token would travel unencrypted.
+5. **Voucher count in a member file: "give this many more" or "top up to this many"?** It is "give more" now, so importing the same file twice gives the vouchers twice.
+6. **Should a Stebby or group-paid registration count as settled in the portal's registrations table?** The table marks every row where the amount paid differs from the price with "!", as before, so all of those rows carry the mark.
+7. **Do the register's XML and CSV downloads list the same people?** The import assumes so. If the CSV lists people the XML does not, they are removed at each XML run until the CSV changes. Nobody has compared two real downloads.
 
 ## 11. UI toolkit
 
