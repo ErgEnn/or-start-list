@@ -3,7 +3,7 @@
 
 use or_tablet::app::{self, App};
 use or_tablet::gallery::Gallery;
-use or_tablet::{bench, strings, theme};
+use or_tablet::{bench, logfile, strings, theme};
 
 enum Root {
     /// The app and the lock on its data directory, held for as long as it runs.
@@ -56,10 +56,14 @@ fn main() -> eframe::Result {
             let ctx = cc.egui_ctx.clone();
             Ok(Box::new(match lock {
                 _ if flag("--gallery") => Root::Gallery(Box::default()),
-                Ok(Some(lock)) => Root::App(
-                    Box::new(App::start(data_dir, move || ctx.request_repaint())),
-                    lock,
-                ),
+                Ok(Some(lock)) => {
+                    logfile::install(&data_dir);
+                    log::info!("or-tablet {} started", app::VERSION);
+                    Root::App(
+                        Box::new(App::start(data_dir, move || ctx.request_repaint())),
+                        lock,
+                    )
+                }
                 Ok(None) => Root::Refused(strings::ALREADY_RUNNING.to_owned()),
                 Err(error) => Root::Refused(format!("{}: {error}", strings::CANNOT_START)),
             }))

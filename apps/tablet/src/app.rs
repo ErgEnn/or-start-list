@@ -1,6 +1,7 @@
 //! The app: the threads' inbox, the clock, which screen is up, and the save
 //! flow (docs/rewrite/design.md 3.1, 3.2). The screens themselves are
-//! `impl App` blocks in `main_screen`, `events` and the panel in `panel`.
+//! `impl App` blocks, one file each (`main_screen`, `events`, `setup`,
+//! `settings`, `info`, `registrations`), and the panel in `panel`.
 //!
 //! The UI thread owns the model and never touches disk or network: it sends
 //! commands to the store and sync threads and reads their answers from one inbox.
@@ -14,12 +15,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use egui::{Align2, Context, Rect, Ui, vec2};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use or_core::{Change, Date, Draft, Event, Hits, Jump, JumpIndex, LocalEvent, Model, Registration};
+use or_core::{
+    Change, Date, Draft, Event, Filter, Hits, Jump, JumpIndex, LocalEvent, Model, Registration,
+};
+use or_si::{SiEvent, SiHandle};
 use or_store::{KeyboardMode, Setting, Settings, StoreEvent, StoreHandle};
 use or_sync::{SyncEvent, SyncHandle, SyncStatus};
 
 use crate::keyboard::{KeyboardState, Query};
 use crate::panel::Panel;
+use crate::setup::Setup;
 use crate::strings;
 use crate::theme::{self, CHROME_SCALE, GAP, color, regular, semibold};
 use crate::widgets::{self, ButtonKind};
@@ -29,6 +34,7 @@ use crate::widgets::{self, ButtonKind};
 pub enum Msg {
     Store(StoreEvent),
     Sync(SyncEvent),
+    Si(SiEvent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +42,18 @@ pub enum Screen {
     Main,
     /// Event selection. Also shown whenever no event is selected.
     Events,
+    /// Pairing: by itself on the first run, later from settings.
+    Setup,
+    /// Sync status first, then the settings.
+    Settings,
+    Info,
+    /// Every registration of the selected event.
+    Registrations,
 }
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Set by the release build.
+pub const BUILD: Option<&str> = option_env!("BUILD_NUMBER");
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -81,6 +98,8 @@ pub struct App {
     start_sync: Option<Box<dyn FnOnce(StoreHandle) -> SyncHandle>>,
     /// `None` until loaded, and in tests.
     pub sync: Option<SyncHandle>,
+    /// Held so the serial thread lives as long as the app. `None` in tests.
+    si: Option<SiHandle>,
     /// Milliseconds since the Unix epoch.
     clock: fn() -> i64,
 
@@ -90,6 +109,14 @@ pub struct App {
     pub sync_status: Option<SyncStatus>,
     /// Saves are in the database but the second copy (journal.jsonl) is not being written.
     pub journal_error: Option<String>,
+    /// Shown in settings. Empty in tests.
+    pub data_dir: PathBuf,
+    /// The serial port of the SI station, while one is connected.
+    pub si_port: Option<String>,
+    /// The card read last.
+    pub si_card: Option<u32>,
+    /// That card could not be opened yet: it waits on the SI chip for a tap.
+    pub si_waiting: bool,
     /// The date in Europe/Tallinn.
     pub today: Date,
     /// Goes up whenever the model changes; cached search results follow it.
@@ -108,6 +135,13 @@ pub struct App {
     pub toast: Option<Toast>,
     /// Events screen: the not-today event waiting for "open anyway".
     pub(crate) confirm_event: Option<String>,
+    pub setup: Setup,
+    /// Which info page is shown.
+    pub(crate) info_page: usize,
+    /// Settings: "Laadi kõik uuesti" waits for its confirmation.
+    pub(crate) confirm_refresh: bool,
+    /// Settings was just opened: show it from its top.
+    pub(crate) scroll_top: bool,
 
     in_flight: Vec<InFlight>,
     next_token: u64,
@@ -124,7 +158,7 @@ pub struct App {
 static TALLINN: LazyLock<TimeZone> =
     LazyLock::new(|| TimeZone::get("Europe/Tallinn").unwrap_or_else(|_| TimeZone::system()));
 
-fn tallinn(ms: i64) -> jiff::ZonedDateTime {
+pub(crate) fn tallinn(ms: i64) -> jiff::ZonedDateTime {
     Timestamp::from_millisecond(ms)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .to_zoned_datetime(TALLINN.clone())
@@ -185,6 +219,12 @@ impl App {
         });
         let mut app = App::new(inbox, store, system_clock);
         app.store_thread = Some(thread);
+        app.data_dir.clone_from(&data_dir);
+        let (to_ui, wake_ui) = (sender.clone(), wake.clone());
+        app.si = Some(or_si::spawn(move |event| {
+            let _ = to_ui.send(Msg::Si(event));
+            wake_ui();
+        }));
         app.start_sync = Some(Box::new(move |store| {
             or_sync::spawn(data_dir, store, move |event| {
                 let _ = sender.send(Msg::Sync(event));
@@ -203,6 +243,7 @@ impl App {
             store_thread: None,
             start_sync: None,
             sync: None,
+            si: None,
             clock,
             phase: Phase::Loading,
             model: Model::default(),
@@ -216,6 +257,10 @@ impl App {
             },
             sync_status: None,
             journal_error: None,
+            data_dir: PathBuf::new(),
+            si_port: None,
+            si_card: None,
+            si_waiting: false,
             today: date_of(clock()),
             revision: 0,
             screen: Screen::Events,
@@ -227,6 +272,10 @@ impl App {
             panel: None,
             toast: None,
             confirm_event: None,
+            setup: Setup::default(),
+            info_page: 0,
+            confirm_refresh: false,
+            scroll_top: false,
             in_flight: Vec::new(),
             next_token: 0,
             just_saved: None,
@@ -257,13 +306,18 @@ impl App {
                 }
             }
             Phase::Ready => {
-                if self.model.selected_event().is_none() {
+                let needs_event = matches!(self.screen, Screen::Main | Screen::Registrations);
+                if needs_event && self.model.selected_event().is_none() {
                     self.screen = Screen::Events;
                     self.panel = None;
                 }
                 match self.screen {
                     Screen::Main => self.main_screen(ui),
                     Screen::Events => self.events_screen(ui),
+                    Screen::Setup => self.setup_screen(ui),
+                    Screen::Settings => self.settings_screen(ui),
+                    Screen::Info => self.info_screen(ui),
+                    Screen::Registrations => self.registrations_screen(ui),
                 }
             }
         }
@@ -291,6 +345,11 @@ impl App {
                     self.on_store(event);
                 }
                 Ok(Msg::Sync(event)) => self.on_sync(event),
+                Ok(Msg::Si(event)) => {
+                    // A card is looked up among the people downloaded so far.
+                    self.apply(std::mem::take(&mut changes));
+                    self.on_si(event);
+                }
                 Err(_) => break,
             }
             if Instant::now() >= deadline {
@@ -318,7 +377,12 @@ impl App {
         self.revision += 1;
         // First download after pairing, or the selected event was deleted.
         if self.phase == Phase::Ready && self.model.selected_event().is_none() {
-            self.open_todays_event();
+            // Only someone looking at the event list is taken to the event:
+            // behind setup or settings it is just selected.
+            let screen = self.screen;
+            if self.open_todays_event() && screen != Screen::Events {
+                self.screen = screen;
+            }
         }
     }
 
@@ -334,13 +398,18 @@ impl App {
                     .take()
                     .map(|start| start(self.store.clone()));
                 // The saved choice stays selected behind the list, for `Tagasi`.
-                self.screen = if self.open_todays_event() {
-                    Screen::Main
+                if self.open_todays_event() {
+                    self.screen = Screen::Main;
+                } else if self.settings.device_token.is_empty() && self.model.events().is_empty() {
+                    // The first run: nothing to register for until the tablet is paired.
+                    self.open_setup(Screen::Main);
                 } else {
-                    Screen::Events
-                };
+                    self.screen = Screen::Events;
+                }
             }
             StoreEvent::Saved { token, changes } => {
+                // A journal that is still failing says so again right after this.
+                self.journal_error = None;
                 self.apply(changes);
                 if let Some(sync) = &self.sync {
                     sync.poke();
@@ -360,9 +429,92 @@ impl App {
     pub fn on_sync(&mut self, event: SyncEvent) {
         match event {
             SyncEvent::Status(status) => self.sync_status = Some(status),
-            // The pairing screen's business.
-            SyncEvent::Paired(_) => {}
+            SyncEvent::Paired(result) => self.on_paired(result),
         }
+    }
+
+    pub fn on_si(&mut self, event: SiEvent) {
+        match event {
+            SiEvent::Connected { port } => self.si_port = Some(port),
+            SiEvent::Disconnected => self.si_port = None,
+            SiEvent::Card(number) => self.read_card(number),
+            // Lifting the card off the station changes nothing for the desk.
+            SiEvent::CardRemoved => {}
+        }
+    }
+
+    /// Who holds this SI card.
+    // shortcut: or-core has no lookup by card, so the search (which matches the
+    // start of a card number) finds the candidates and the exact number
+    // decides. Ask or-core for an accessor if cards ever carry leading zeros.
+    fn card_owners(&self, number: u32) -> Vec<String> {
+        let hits = self.model.search(&number.to_string(), Filter::All);
+        hits.iter()
+            .flat_map(|hits| &hits.ids)
+            .filter_map(|idx| self.model.row(*idx))
+            .map(|row| row.competitor)
+            .filter(|competitor| {
+                let mut cards = competitor.si_cards.iter();
+                cards.any(|card| card.trim().parse() == Ok(number))
+            })
+            .map(|competitor| competitor.id.clone())
+            .collect()
+    }
+
+    /// A card was read, or the SI chip holding one was tapped: open its owner.
+    /// Over unsaved input in the panel, or away from the main screen, the card
+    /// waits on the chip instead.
+    pub(crate) fn read_card(&mut self, number: u32) {
+        self.si_card = Some(number);
+        self.si_waiting = true;
+        let at_the_desk = self.phase == Phase::Ready
+            && self.screen == Screen::Main
+            && self.model.selected_event().is_some();
+        if !at_the_desk {
+            return;
+        }
+        let owners = self.card_owners(number);
+        if self.panel.as_ref().is_some_and(Panel::dirty) {
+            let owner = match owners.as_slice() {
+                [id] => Some(self.display_name(id)),
+                _ => None,
+            };
+            return self.notify(strings::si_card_waiting(number, owner.as_deref()));
+        }
+        self.si_waiting = false;
+        if let [id] = owners.as_slice() {
+            return self.open_competitor(id);
+        }
+        // Nobody, or several: the number goes to the search, selected, so the
+        // name typed next replaces it.
+        self.panel = None;
+        self.keyboard_open = false;
+        self.query = Query {
+            text: number.to_string(),
+            stale: true,
+        };
+        self.notify(if owners.is_empty() {
+            strings::si_card_unknown(number)
+        } else {
+            strings::si_card_shared(number)
+        });
+    }
+
+    /// A toast that only says something.
+    pub(crate) fn notify(&mut self, message: String) {
+        self.toast = Some(Toast {
+            message,
+            undo: None,
+            since: None,
+        });
+    }
+
+    /// Settings, with the sync status at its top.
+    pub(crate) fn open_settings(&mut self) {
+        self.screen = Screen::Settings;
+        self.scroll_top = true;
+        self.confirm_refresh = false;
+        self.keyboard_open = false;
     }
 
     // ---- events ----
@@ -458,6 +610,7 @@ impl App {
         if panel.saving.is_some() {
             return;
         }
+        panel.settle(self.today.year);
         match panel.draft.commit(&self.model) {
             Ok(events) => {
                 let competitor_id = panel.draft.competitor_id().trim().to_owned();
@@ -552,14 +705,11 @@ impl App {
                 panel.failed = Some(error);
             }
             // An undo: there is no panel to keep open.
-            _ => {
-                let message = format!("{} · {}", strings::NOT_SAVED, strings::FAILED_SAVE_RETRY);
-                self.toast = Some(Toast {
-                    message,
-                    undo: None,
-                    since: None,
-                });
-            }
+            _ => self.notify(format!(
+                "{} · {}",
+                strings::NOT_SAVED,
+                strings::FAILED_SAVE_RETRY
+            )),
         }
     }
 

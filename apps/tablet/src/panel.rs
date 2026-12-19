@@ -26,7 +26,7 @@ enum Field {
     Code,
     /// New competitor: four digits.
     BirthYear,
-    /// Correction: `PPKKAAAA`.
+    /// Correction: `PPKKAAAA`, or the year alone.
     BirthDate,
 }
 
@@ -42,6 +42,8 @@ impl Field {
 
 pub struct Panel {
     pub draft: Draft,
+    /// The draft as it was opened: what [`Panel::dirty`] compares with.
+    pristine: Draft,
     field: Option<Field>,
     /// What was typed into `field`.
     typed: String,
@@ -105,6 +107,7 @@ impl Panel {
         // Missing data is asked for right away.
         let fixing = !view.is_new && (view.gender.is_none() || view.birth.is_none());
         Panel {
+            pristine: draft.clone(),
             draft,
             field: None,
             typed: String::new(),
@@ -125,6 +128,22 @@ impl Panel {
     pub(crate) fn show_problems(&mut self) {
         self.tried = true;
         self.reveal = true;
+    }
+
+    /// Staff chose or typed something that closing the panel would lose.
+    pub fn dirty(&self) -> bool {
+        self.saving.is_some() || self.draft != self.pristine || !self.typed.is_empty()
+    }
+
+    /// A year alone is a whole birth value, but `2005` may also be the start
+    /// of `20.05.…`: it is taken as the year when the field is left or Save is
+    /// tapped with just those four digits in it.
+    pub(crate) fn settle(&mut self, this_year: i16) {
+        if self.field == Some(Field::BirthDate)
+            && let Some(year) = typed_year(&self.typed, this_year)
+        {
+            self.entered(Birth::Year(year));
+        }
     }
 
     /// Applies key presses to the active field and, through it, to the draft.
@@ -165,6 +184,15 @@ impl Panel {
                 Some(year) => self.entered(Birth::Year(year)),
                 None => self.typed_invalid = true,
             },
+            // Four digits that cannot start a date (`1980`: no month 80) are a year.
+            Field::BirthDate if self.typed.len() == 4 => {
+                let starts_a_date = number(0..2)
+                    .zip(number(2..4))
+                    .is_some_and(|(day, month)| Date::new(2000, month as u8, day as u8).is_some());
+                if !starts_a_date && let Some(year) = typed_year(&self.typed, this_year) {
+                    self.entered(Birth::Year(year));
+                }
+            }
             Field::BirthDate if complete => {
                 let date = number(4..8)
                     .filter(plausible)
@@ -187,7 +215,7 @@ impl Panel {
         self.typed.clear();
     }
 
-    fn apply(&mut self, edit: Edit, new_without_birth: bool) {
+    fn apply(&mut self, edit: Edit, new_without_birth: bool, this_year: i16) {
         // A changed price basis resets a typed amount (the draft drops it too).
         let leave_amount = |panel: &mut Panel| {
             if panel.field == Some(Field::Amount) {
@@ -226,10 +254,18 @@ impl Panel {
                 self.field = None;
                 self.typed.clear();
             }
-            // Tapping the active field again puts the pad away.
-            Edit::Activate(field) if self.field == Some(field) => self.field = None,
-            Edit::Activate(field) => self.activate(field),
+            Edit::Activate(field) => {
+                let again = self.field == Some(field);
+                self.settle(this_year);
+                if again {
+                    // Tapping the active field again puts the pad away.
+                    self.field = None;
+                } else {
+                    self.activate(field);
+                }
+            }
             Edit::ToggleFixing => {
+                self.settle(this_year);
                 self.fixing = !self.fixing;
                 if !self.fixing && self.field == Some(Field::BirthDate) {
                     self.field = None;
@@ -250,7 +286,13 @@ impl Panel {
     }
 }
 
-fn method_label(method: PaymentMethod) -> &'static str {
+/// `2005` typed into the birth field: a year someone can have been born in.
+fn typed_year(typed: &str, this_year: i16) -> Option<i16> {
+    let year = typed.parse::<i16>().ok().filter(|_| typed.len() == 4)?;
+    (1900..=this_year).contains(&year).then_some(year)
+}
+
+pub(crate) fn method_label(method: PaymentMethod) -> &'static str {
     match method {
         PaymentMethod::Cash => strings::PAYMENT_CASH,
         PaymentMethod::Transfer => strings::PAYMENT_TRANSFER,
@@ -267,8 +309,12 @@ fn birth_text(birth: Birth) -> String {
     }
 }
 
-/// `15031987` as typed so far: `15.03.19`.
+/// `15031987` as typed so far: `15.03.19`. Up to four digits may still be a
+/// year and are shown as typed.
 fn dotted(digits: &str) -> String {
+    if digits.len() <= 4 {
+        return digits.to_owned();
+    }
     let mut out = String::new();
     for (at, digit) in digits.chars().enumerate() {
         if at == 2 || at == 4 {
@@ -955,7 +1001,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         ui.ctx().request_repaint();
     }
     for edit in edits {
-        panel.apply(edit, new_without_birth);
+        panel.apply(edit, new_without_birth, env.this_year);
     }
     action
 }

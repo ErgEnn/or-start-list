@@ -3,17 +3,15 @@
 //! Blocks: paragraph, heading 1–4, bullet and ordered lists, blockquote, horizontal rule.
 //! Inline: hard break, bold, italic, strike, underline, link, highlight, text colour.
 //! Text alignment on paragraphs and headings. A node of any other type renders its text.
-
-use std::ops::Range;
+//! A link is text: the desk tablet opens no browser, so its address is written out.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, OpenUrl, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::Value;
 
 use crate::theme::{self, color, regular, semibold};
 
 /// Draws `doc` top to bottom across the available width, with content font `16·s`.
-/// Links open in the system browser.
 pub fn rich_text(ui: &mut Ui, doc: &Value, s: f32) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -81,7 +79,7 @@ fn block(ui: &mut Ui, node: &Value, cx: &Cx) {
                 if list == "bulletList" {
                     "•".to_owned()
                 } else {
-                    format!("{}.", first + index as u64)
+                    format!("{}.", first.saturating_add(index as u64))
                 }
             };
             // Same line height as the paragraphs, so marker and first line share a baseline.
@@ -104,6 +102,7 @@ fn block(ui: &mut Ui, node: &Value, cx: &Cx) {
             for (index, item) in items.iter().enumerate() {
                 let label = layout(ui, marker(index));
                 let top = ui.cursor().top();
+                let line = label.size().y;
                 let x = ui.max_rect().left() + cx.indent + gutter - 0.5 * f - label.size().x;
                 ui.painter().galley(pos2(x, top), label, cx.ink);
                 blocks(
@@ -114,6 +113,10 @@ fn block(ui: &mut Ui, node: &Value, cx: &Cx) {
                         ..*cx
                     },
                 );
+                // An item that drew nothing still takes the line of its marker.
+                if ui.cursor().top() <= top {
+                    ui.add_space(line + 0.5 * f);
+                }
             }
         }
         "blockquote" => {
@@ -169,11 +172,10 @@ fn text_block(ui: &mut Ui, node: &Value, cx: &Cx, size: f32, heading: bool) {
         ..Default::default()
     };
     let mut job = LayoutJob::default();
-    let mut links = Vec::new();
     if is_inline(node) {
-        inline(&mut job, &mut links, std::slice::from_ref(node), &base);
+        inline(&mut job, std::slice::from_ref(node), &base);
     } else {
-        inline(&mut job, &mut links, children(node), &base);
+        inline(&mut job, children(node), &base);
     }
     if job.text.is_empty() {
         // An empty paragraph is a blank line.
@@ -189,60 +191,47 @@ fn text_block(ui: &mut Ui, node: &Value, cx: &Cx, size: f32, heading: bool) {
     }
 
     let galley = ui.painter().layout_job(job);
-    let sense = if links.is_empty() {
-        Sense::hover()
-    } else {
-        Sense::click()
-    };
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), sense);
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
     let left = rect.left() + cx.indent;
     let origin = match galley.job.halign {
         Align::Center => pos2(left + width / 2.0, rect.top()),
         Align::RIGHT => pos2(left + width, rect.top()),
         _ => pos2(left, rect.top()),
     };
-    ui.painter().galley(origin, galley.clone(), cx.ink);
-
-    if let Some((_, href)) = links.first() {
-        response.widget_info(|| WidgetInfo::labeled(Role::Link, true, href));
-    }
-    if response.clicked()
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let local = pointer - origin;
-        let cursor = galley.cursor_from_pos(local);
-        // The nearest cursor to a tap in the blank end of a line is that line's last
-        // character: only count taps that land on the text itself.
-        let on_text = (galley.pos_from_cursor(cursor).center().x - local.x).abs() <= size;
-        if let Some((_, href)) = links
-            .iter()
-            .find(|(chars, _)| chars.contains(&cursor.index.0))
-            && on_text
-        {
-            ui.ctx().open_url(OpenUrl::new_tab(href));
-        }
-    }
+    ui.painter().galley(origin, galley, cx.ink);
 }
 
-/// Appends inline nodes to `job`. `links` collects (character range, href).
-fn inline(
-    job: &mut LayoutJob,
-    links: &mut Vec<(Range<usize>, String)>,
-    nodes: &[Value],
-    base: &TextFormat,
-) {
-    for node in nodes {
+/// Where a text node's link mark points.
+fn link(node: &Value) -> Option<&str> {
+    let marks = node.get("marks")?.as_array()?;
+    let mark = marks.iter().find(|mark| kind(mark) == "link")?;
+    mark.pointer("/attrs/href")?.as_str()
+}
+
+/// An address without what a reader does not type: `https://example.org/` is `example.org`.
+fn bare(address: &str) -> &str {
+    let address = address.trim().trim_end_matches('/');
+    ["https://", "http://", "mailto:", "tel:"]
+        .iter()
+        .find_map(|scheme| address.strip_prefix(scheme))
+        .unwrap_or(address)
+}
+
+/// Appends inline nodes to `job`.
+fn inline(job: &mut LayoutJob, nodes: &[Value], base: &TextFormat) {
+    // Where the link being appended began: bold inside a link splits it into several nodes.
+    let mut link_start = 0;
+    for (index, node) in nodes.iter().enumerate() {
         let Some(text) = node.get("text").and_then(Value::as_str) else {
             if kind(node) == "hardBreak" {
                 job.append("\n", 0.0, base.clone());
             } else {
-                inline(job, links, children(node), base);
+                inline(job, children(node), base);
             }
             continue;
         };
         let mut format = base.clone();
-        let mut href = None;
         let line = Stroke::new((base.font_id.size / 14.0).max(1.0), base.color);
         for mark in node
             .get("marks")
@@ -260,7 +249,7 @@ fn inline(
                 "italic" => format.italics = true,
                 "strike" => format.strikethrough = line,
                 "underline" => format.underline = line,
-                "link" => href = mark.pointer("/attrs/href").and_then(Value::as_str),
+                "link" => format.underline = line,
                 "highlight" => {
                     format.background = css("/attrs/color").unwrap_or(color::MARKER);
                     format.background_corner_radius = theme::RADIUS_BADGE;
@@ -269,13 +258,18 @@ fn inline(
                 _ => {}
             }
         }
-        if let Some(href) = href {
-            format.color = color::ACCENT;
-            format.underline = Stroke::new(line.width, color::ACCENT);
-            let start = job.text.chars().count();
-            links.push((start..start + text.chars().count(), href.to_owned()));
+        let href = link(node);
+        if index == 0 || nodes.get(index - 1).and_then(link) != href {
+            link_start = job.text.len();
         }
         job.append(text, 0.0, format);
+        // The address follows the link's last piece, unless the text already is it.
+        if let Some(href) = href
+            && nodes.get(index + 1).and_then(link) != Some(href)
+            && job.text.get(link_start..).map(bare) != Some(bare(href))
+        {
+            job.append(&format!(" ({href})"), 0.0, base.clone());
+        }
     }
 }
 
@@ -337,23 +331,29 @@ mod tests {
 
     #[test]
     fn inline_marks_and_links() {
+        let link = |href: &str| serde_json::json!({ "type": "link", "attrs": { "href": href } });
         let nodes = serde_json::json!([
             { "type": "text", "text": "Õie " },
-            { "type": "text", "text": "leht", "marks": [{ "type": "link", "attrs": { "href": "https://example.org" } }, { "type": "bold" }] },
+            { "type": "text", "text": "le", "marks": [link("https://example.org"), { "type": "bold" }] },
+            { "type": "text", "text": "ht", "marks": [link("https://example.org")] },
             { "type": "hardBreak" },
-            { "type": "mention", "content": [{ "type": "text", "text": "tundmatu" }] }
+            { "type": "mention", "content": [{ "type": "text", "text": "tundmatu" }] },
+            { "type": "text", "text": " example.org/kaart", "marks": [link("https://example.org/kaart/")] },
+            { "type": "text", "text": "x", "marks": [{ "type": "link" }, { "type": "link", "attrs": { "href": 7 } }] }
         ]);
         let base = TextFormat {
             font_id: regular(16.0),
             ..Default::default()
         };
         let mut job = LayoutJob::default();
-        let mut links = Vec::new();
-        inline(&mut job, &mut links, nodes.as_array().unwrap(), &base);
-        assert_eq!(job.text, "Õie leht\ntundmatu");
-        // Character, not byte, positions: "Õ" is two bytes.
-        assert_eq!(links, vec![(4..8, "https://example.org".to_owned())]);
+        inline(&mut job, nodes.as_array().unwrap(), &base);
+        // The address once, after the whole link; none where the text is the address.
+        assert_eq!(
+            job.text,
+            "Õie leht (https://example.org)\ntundmatu example.org/kaartx"
+        );
         assert_eq!(job.sections[1].format.font_id, semibold(16.0));
-        assert_eq!(job.sections[1].format.color, color::ACCENT);
+        assert_ne!(job.sections[1].format.underline, Stroke::NONE);
+        assert_eq!(job.sections[1].format.color, base.color);
     }
 }

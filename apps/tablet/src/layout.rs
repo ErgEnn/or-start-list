@@ -27,6 +27,12 @@ pub fn keyboard_height(window_height: f32) -> f32 {
     (0.40 * window_height).clamp(276.0, 340.0).round()
 }
 
+/// The setup screen's keyboard: across the bottom of the window.
+pub fn setup_keyboard(screen: Rect) -> Rect {
+    let top = (screen.bottom() - keyboard_height(screen.height())).max(screen.top());
+    Rect::from_min_max(pos2(screen.left(), top), screen.max)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutInput {
     pub screen: Rect,

@@ -328,7 +328,7 @@ impl Gallery {
             0 => (SyncState::Synced("14:32"), 0),
             1 => (SyncState::Syncing, 2),
             2 => (SyncState::Offline, 3),
-            _ => (SyncState::Error, 3),
+            _ => (SyncState::Error(strings::SYNC_ERROR), 3),
         }
     }
 
@@ -363,6 +363,7 @@ impl Gallery {
             sync,
             pending,
             info: true,
+            backup_failed: false,
         };
         match widgets::header(ui, regions.header, &header) {
             Some(HeaderAction::Settings) => self.page = Page::Widgets,
@@ -1056,7 +1057,7 @@ impl Gallery {
             (SyncState::Synced("14:32"), 0),
             (SyncState::Syncing, 0),
             (SyncState::Offline, 3),
-            (SyncState::Error, 3),
+            (SyncState::Error(strings::SYNC_ERROR), 3),
         ];
         for (salt, wrong_date, shown) in [
             ("dark", false, &states[..3]),
@@ -1088,6 +1089,7 @@ impl Gallery {
             sync: SyncState::Synced("14:32"),
             pending: 0,
             info: true,
+            backup_failed: false,
         };
         region(ui, "amber-header", bar, |ui| {
             widgets::header(ui, bar, &amber)
@@ -1408,7 +1410,7 @@ fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
         return response.clicked();
     }
     let (header, _) = rect.split_top_bottom_at_y(rect.top() + RECENTS_HEADER);
-    let tapped = widgets::recents_header(ui, header, 37, Some(Icon::ChevronDown));
+    let tapped = widgets::recents_header(ui, header, 37, Some(Icon::ChevronDown)).is_some();
     let mut total = 0;
     for (index, entry) in RECENTS.iter().take(4).enumerate() {
         let y = header.bottom() + index as f32 * RECENTS_ROW;

@@ -28,7 +28,8 @@ pub const GENDER_SHORT_M: &str = "M";
 pub const GENDER_SHORT_F: &str = "N";
 pub const DOB: &str = "Sünniaeg";
 pub const BIRTH_YEAR: &str = "Sünniaasta";
-pub const DOB_FORMAT_HINT: &str = "PP.KK.AAAA";
+/// A correction takes the full date or the year alone.
+pub const DOB_FORMAT_HINT: &str = "PP.KK.AAAA või AAAA";
 pub const DOB_INVALID: &str = "Vigane kuupäev (PP.KK.AAAA)";
 pub const FIX_DATA: &str = "Paranda andmeid";
 pub const DATA_MISSING: &str = "Andmed puuduvad. Vali sugu ja sisesta sünniaeg.";
@@ -89,34 +90,69 @@ pub const SYNC_ERROR: &str = "Sünkroonimise viga";
 pub const NEVER: &str = "Mitte kunagi";
 pub const SYNC_SAFE_NOTE: &str = "Kõik registreerimised on tahvlis salvestatud. Need saadetakse portaali kohe, kui võrk taastub.";
 pub const ERROR_DETAILS: &str = "Vea üksikasjad";
-pub const DEVICE_REJECTED: &str = "Portaal ei tunne seda seadet. Kontrolli seadet portaalis.";
 pub const FORCE_SYNC: &str = "Sünkrooni kohe";
-pub const REFRESH_COMPETITORS: &str = "Värskenda võistlejaid";
-pub const REFRESH_CONFIRM: &str =
-    "Kogu võistlejate nimekiri laaditakse uuesti. See võib võtta mitu minutit.";
+pub const REFRESH_ALL: &str = "Laadi kõik uuesti";
+pub const REFRESH_YES: &str = "Jah, laadi uuesti";
+pub const REFRESH_CONFIRM: &str = "Kõik portaali andmed laaditakse uuesti. See võib võtta mitu minutit. Tahvlis salvestatud registreerimised jäävad alles.";
+pub const SYNC_WAITING: &str = "Sünkroonimine pole veel alanud.";
+pub const SYNC_OK: &str = "Ühendus portaaliga on korras.";
+pub const SYNC_NO_LINK: &str = "Portaaliga pole praegu ühendust.";
+pub const NOT_PAIRED: &str = "Tahvel pole portaaliga seotud.";
+pub const NOT_PAIRED_ADVICE: &str = "Registreerida saab ka ilma. Portaali saatmiseks vajuta „Seo uuesti“ ja sisesta portaalist saadud ühenduskood.";
+pub const DEVICE_REJECTED: &str = "Portaal ei tunne enam seda tahvlit.";
+pub const DEVICE_REJECTED_ADVICE: &str = "Registreerimine töötab edasi ja kõik jääb tahvlisse alles. Palu korraldajalt portaalist uus ühenduskood ja vajuta „Seo uuesti“.";
+pub const NEEDS_UPDATE: &str = "Rakendus on portaali jaoks liiga vana.";
+pub const NEEDS_UPDATE_ADVICE: &str = "Registreerimine töötab edasi ja kõik jääb tahvlisse alles. Andmed saadetakse portaali pärast rakenduse uuendamist. Teata korraldajale.";
+/// On the header chip while the portal refuses this tablet.
+pub const CHIP_PAIR_AGAIN: &str = "Vaja uuesti siduda";
+pub const CHIP_UPDATE: &str = "Vaja uuendada";
+/// Added to the header chip's name while the journal file cannot be written.
+pub const CHIP_BACKUP_FAILED: &str = "varukoopia viga";
+pub const BACKUP_FAILED: &str = "Varukoopia faili ei saa kirjutada.";
+pub const BACKUP_FAILED_ADVICE: &str = "Salvestatud registreerimised on tahvli andmebaasis alles ja registreerida võib edasi. Teata korraldajale.";
+pub const LANE_CORE: &str = "võistluste andmeid";
+pub const LANE_REGISTRATIONS: &str = "registreerimisi";
+pub const LANE_DIRECTORY: &str = "võistlejaid";
 pub const SETTINGS: &str = "Seaded";
 pub const TEXT_SIZE: &str = "Teksti suurus";
 pub const KEYBOARD: &str = "Klaviatuur";
 pub const KEYBOARD_APP: &str = "Rakenduse klaviatuur";
-pub const KEYBOARD_SYSTEM: &str = "Süsteemi klaviatuur";
+/// No keyboard on the screen: a hardware keyboard is plugged in.
+pub const KEYBOARD_NONE: &str = "Füüsiline klaviatuur";
+pub const TEXT_SMALLER: &str = "Väiksem tekst";
+pub const TEXT_LARGER: &str = "Suurem tekst";
+/// The sample row under the text-size buttons: last name, first name, club.
+pub const SAMPLE_ROW: (&str, &str, &str) = ("Tamm", "Mari", "OK Võru");
 pub const SI_READER: &str = "SI";
 pub const SI_READER_TITLE: &str = "SI lugeja";
-pub const SI_CONNECT: &str = "Ühenda SI lugejaga";
 pub const SI_CONNECTED: &str = "SI lugeja ühendatud";
 pub const SI_NOT_CONNECTED: &str = "SI lugeja pole ühendatud";
-pub const SI_CONNECT_FAILED: &str = "SI lugeja ühendamine ebaõnnestus";
+pub const NOT_CONNECTED: &str = "Pole ühendatud";
 pub const ADVANCED: &str = "Täpsemalt";
 pub const PORTAL_ADDRESS: &str = "Portaali aadress";
 pub const DEVICE_NAME: &str = "Seade";
 pub const PAIRING_CODE: &str = "Ühenduskood";
-pub const REPAIR: &str = "Ühenda portaaliga uuesti";
+pub const REPAIR: &str = "Seo uuesti";
+pub const PAIR: &str = "Seo portaaliga";
+pub const DATA_DIR: &str = "Andmekaust";
+pub const VERSION: &str = "Versioon";
 pub const SETUP_TITLE: &str = "Seadistamine";
 pub const SETUP_INTRO: &str = "Ühenda tahvel portaaliga. Selleks on vaja internetiühendust.";
+pub const SETUP_REPAIR_INTRO: &str =
+    "Sisesta portaalist saadud uus ühenduskood. Tahvlis olevad andmed jäävad alles.";
+pub const SETUP_INCOMPLETE: &str = "Sisesta portaali aadress ja ühenduskood.";
+pub const NOT_ENCRYPTED: &str = "Ühendus ei ole krüpteeritud (http://).";
 pub const CONNECT: &str = "Ühenda";
 pub const CONNECTING: &str = "Ühendan…";
-pub const CONNECT_FAILED: &str =
-    "Ühendamine ebaõnnestus. Kontrolli aadressi, koodi ja võrguühendust.";
+pub const CONTINUE_OFFLINE: &str = "Jätka ühenduseta";
+pub const CONTINUE: &str = "Jätka";
+pub const CONNECT_FAILED: &str = "Ühendamine ebaõnnestus.";
+pub const DOWNLOADING: &str = "Laadin andmeid…";
+pub const DOWNLOAD_BACKGROUND: &str = "Võid jätkata: allalaadimine käib taustal edasi.";
 pub const DOWNLOAD_FAILED: &str = "Allalaadimine katkes.";
+/// Short column titles of the registrations table.
+pub const GROUP_SHORT: &str = "Grupp";
+pub const PAYER_SHORT: &str = "Maksab";
 
 pub const LOADING: &str = "Laadin…";
 pub const CANNOT_START: &str = "Rakendust ei saa käivitada";
@@ -214,12 +250,121 @@ pub fn last_sync(time: &str) -> String {
     format!("Viimane sünkroonimine: {time}")
 }
 
-pub fn repair_blocked(count: usize) -> String {
-    format!("Enne tuleb sünkroonida {count} ootel muudatust.")
+pub fn pending_changes(count: u64) -> String {
+    format!("Portaali saatmist ootab muudatusi: {count}")
 }
 
-pub fn version(version: &str) -> String {
-    format!("Versioon {version}")
+pub fn last_error(reason: &str) -> String {
+    format!("Viimane viga: {reason}")
+}
+
+/// `0.1.0`, or `0.1.0 (järk 412)` for a numbered build.
+pub fn version(version: &str, build: Option<&str>) -> String {
+    match build {
+        Some(build) => format!("{version} (järk {build})"),
+        None => version.to_owned(),
+    }
+}
+
+pub fn percent(value: u32) -> String {
+    format!("{value} %")
+}
+
+pub fn paired_as(device: &str) -> String {
+    format!("Ühendatud: {device}")
+}
+
+/// `what` is one of the `LANE_` names.
+pub fn downloading(what: &str, remaining: u64) -> String {
+    format!("Laadin {what}… jäänud {}", grouped(remaining as usize))
+}
+
+/// A registration made on another day: `12.12 14:32`.
+pub fn day_time(day: u8, month: u8, time: &str) -> String {
+    format!("{day:02}.{month:02} {time}")
+}
+
+pub fn registrations_total(count: usize, amount: &str) -> String {
+    format!("Registreerimisi: {count} · Tasutud kokku: {amount}")
+}
+
+/// One payment method in the totals of the registrations table.
+pub fn method_total(method: &str, count: usize, amount: &str) -> String {
+    format!("{method}: {count} tk · {amount}")
+}
+
+/// A card was read over unsaved input. `owner` is who holds it, when one
+/// person does. Toasts are one line: keep these short.
+pub fn si_card_waiting(card: u32, owner: Option<&str>) -> String {
+    match owner {
+        Some(name) => format!("SI-kaart ootab: {name}. Salvesta või loobu enne."),
+        None => format!("SI-kaart {card} ootab. Salvesta või loobu enne."),
+    }
+}
+
+pub fn si_card_unknown(card: u32) -> String {
+    format!("SI {card}: selle kaardiga võistlejat ei leitud.")
+}
+
+pub fn si_card_shared(card: u32) -> String {
+    format!("SI {card}: kaart on mitmel võistlejal. Vali nimekirjast.")
+}
+
+pub fn si_reader_on(port: &str) -> String {
+    format!("{SI_CONNECTED} ({port})")
+}
+
+/// The SI reader's line in the settings.
+pub fn connected_on(port: &str) -> String {
+    format!("Ühendatud ({port})")
+}
+
+/// Why sync or pairing failed, in Estonian. The sync thread gives short
+/// English reasons; one this table does not know is shown as it is.
+pub fn sync_reason(reason: &str) -> String {
+    let known = [
+        ("wrong or expired code", "Vale või aegunud ühenduskood."),
+        ("no network", "Võrguühendus puudub."),
+        ("connection failed", "Võrguühendus puudub."),
+        ("io:", "Võrguühendus puudub või portaal ei vasta."),
+        (
+            "host not found",
+            "Portaali aadressi ei leitud. Kontrolli aadressi ja võrguühendust.",
+        ),
+        ("bad uri", "Portaali aadress on vigane."),
+        ("http:", "Portaali aadress on vigane."),
+        ("timeout", "Portaal ei vastanud õigel ajal."),
+        (
+            "the answer did not come from the portal",
+            "Vastus ei tulnud portaalist. Kontrolli aadressi ja WiFi-võrku sisselogimist.",
+        ),
+        (
+            "redirect",
+            "Vastus ei tulnud portaalist. Kontrolli aadressi ja WiFi-võrku sisselogimist.",
+        ),
+        (
+            "the portal asked to wait",
+            "Portaal palus oodata. Proovi mõne aja pärast uuesti.",
+        ),
+        (
+            "the upload is too large",
+            "Saadetis oli portaali jaoks liiga suur. Proovin väiksemaga.",
+        ),
+        (
+            "the portal holds another history of this tablet",
+            "Portaalis on sellest tahvlist teine ajalugu. Saadan kõik uuesti.",
+        ),
+    ];
+    if let Some(status) = reason.strip_prefix("the portal answered HTTP ") {
+        return format!("Portaal vastas veaga (HTTP {status}).");
+    }
+    match known
+        .iter()
+        .find(|(english, _)| reason.starts_with(english))
+    {
+        Some((_, estonian)) => (*estonian).to_owned(),
+        None => reason.to_owned(),
+    }
 }
 
 pub fn downloading_directory(done: usize, total: usize) -> String {
@@ -263,6 +408,27 @@ fn grouped(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_reasons_are_translated_and_unknown_ones_kept() {
+        assert_eq!(
+            sync_reason("wrong or expired code"),
+            "Vale või aegunud ühenduskood."
+        );
+        assert_eq!(sync_reason("no network"), "Võrguühendus puudub.");
+        assert_eq!(
+            sync_reason("timeout: global"),
+            "Portaal ei vastanud õigel ajal."
+        );
+        assert_eq!(
+            sync_reason("the portal answered HTTP 502: bad gateway"),
+            "Portaal vastas veaga (HTTP 502: bad gateway)."
+        );
+        assert_eq!(
+            sync_reason("events[0].seq must be an integer"),
+            "events[0].seq must be an integer"
+        );
+    }
 
     #[test]
     fn money_and_grouping() {

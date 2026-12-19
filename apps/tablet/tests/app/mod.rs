@@ -12,14 +12,17 @@ use egui::{Event, Pos2, Rect, TouchPhase, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use or_core::{
-    Birth, Change, CompetitionGroup, Competitor, Course, Envelope, Gender, LocalEvent,
+    Birth, Change, CompetitionGroup, Competitor, Course, Envelope, Gender, InfoPage, LocalEvent,
     MapPreference, Member, PaymentGroup, PaymentMethod, Registration, ReservedCode, Row, Voucher,
 };
+use or_si::SiEvent;
 use or_store::{KeyboardMode, Lane, Page, Setting, StoreEvent, StoreHandle, SyncReader};
-use or_sync::{Link, SyncEvent, SyncStatus};
+use or_sync::{Blocker, Download, Link, Paired, SyncEvent, SyncStatus};
 use or_tablet::app::{App, Msg, Phase, Screen};
+use or_tablet::gallery::sample_info_page;
 use or_tablet::keyboard::{self, KeyAction, KeyLayout};
 use or_tablet::layout::{self, LayoutInput};
+use or_tablet::setup::Step;
 use or_tablet::{strings, theme};
 
 use super::{LANDSCAPE, PORTRAIT, gpu, touch};
@@ -377,7 +380,8 @@ fn start(
 }
 
 impl Desk {
-    fn new(size: Vec2, render: bool, events: &[(&str, &str, &str)]) -> Desk {
+    /// The first run: an empty data directory, nothing paired.
+    fn first_run(size: Vec2, render: bool) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let (h, store, to_app, fail_next_save, thread) = start(dir.path(), size, render);
         let mut desk = Desk {
@@ -389,14 +393,19 @@ impl Desk {
             size,
             dir,
         };
-        // What the first sync after pairing does.
-        desk.store.reset_feeds("epoch-1".into());
+        desk.wait("the load", |app| app.phase == Phase::Ready);
+        desk
+    }
+
+    /// What the first sync after pairing does: everything arrives.
+    fn download(&mut self, events: &[(&str, &str, &str)]) {
+        self.store.reset_feeds("epoch-1".into());
         for (lane, changes) in [
             (Lane::Core, core_rows(events)),
             (Lane::Directory, directory()),
             (Lane::Registrations, registrations()),
         ] {
-            desk.store.apply_page(Page {
+            self.store.apply_page(Page {
                 lane,
                 changes,
                 next_cursor: 1,
@@ -404,29 +413,54 @@ impl Desk {
                 lane_done: true,
             });
         }
-        desk.store.flush();
+        self.store.flush();
         // Everything the store sent is in the inbox by now; this goes in behind it.
-        let seeded = SyncStatus {
-            link: Link::Offline,
-            pending: 0,
-            last_ok_ms: None,
+        self.status(SyncStatus {
             last_error: Some("seeded".into()),
-            download: None,
-            blocker: None,
-        };
-        desk.to_app
-            .send(Msg::Sync(SyncEvent::Status(seeded)))
-            .unwrap();
-        desk.wait("the downloaded rows", |app| {
+            ..status(Link::Offline)
+        });
+        self.wait("the downloaded rows", |app| {
             app.sync_status
                 .as_ref()
                 .is_some_and(|status| status.last_error.is_some())
         });
-        assert_eq!(
-            (&desk.app().phase, desk.app().model.competitor_count()),
-            (&Phase::Ready, 341)
-        );
+        assert_eq!(self.app().model.competitor_count(), 341);
+    }
+
+    /// The desk with its data downloaded, at the main screen (or the event list).
+    fn new(size: Vec2, render: bool, events: &[(&str, &str, &str)]) -> Desk {
+        let mut desk = Desk::first_run(size, render);
+        desk.download(events);
+        // The first run opened the pairing screen; the data came without it.
+        desk.tap(strings::CONTINUE_OFFLINE);
         desk
+    }
+
+    /// What the sync thread reports.
+    fn status(&mut self, status: SyncStatus) {
+        self.to_app
+            .send(Msg::Sync(SyncEvent::Status(status)))
+            .unwrap();
+        self.steps(2);
+    }
+
+    fn send(&mut self, message: Msg) {
+        self.to_app.send(message).unwrap();
+        self.steps(2);
+    }
+
+    /// Stops the app and starts it again on the same data directory.
+    fn restart(&mut self) {
+        self.stop();
+        let (h, store, to_app, fail_next_save, thread) = start(self.dir.path(), self.size, false);
+        (
+            self.h,
+            self.store,
+            self.to_app,
+            self.fail_next_save,
+            self.thread,
+        ) = (h, store, to_app, fail_next_save, Some(thread));
+        self.wait("the load", |app| app.phase == Phase::Ready);
     }
 
     fn landscape() -> Desk {
@@ -493,6 +527,17 @@ impl Desk {
             sheet_height: None,
         });
         let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), KeyLayout::Search);
+        self.type_on(&keys, text);
+    }
+
+    /// Types on the pairing screen's keyboard.
+    fn type_on_setup(&mut self, text: &str) {
+        let screen = Rect::from_min_size(Pos2::ZERO, self.size);
+        let keys = keyboard::key_rects(layout::setup_keyboard(screen), KeyLayout::Setup);
+        self.type_on(&keys, text);
+    }
+
+    fn type_on(&mut self, keys: &[(Rect, KeyAction)], text: &str) {
         for letter in text.chars() {
             let key = keys
                 .iter()
@@ -573,6 +618,18 @@ impl Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// A sync report with nothing waiting and nothing wrong.
+fn status(link: Link) -> SyncStatus {
+    SyncStatus {
+        link,
+        pending: 0,
+        last_ok_ms: None,
+        last_error: None,
+        download: None,
+        blocker: None,
     }
 }
 
@@ -1173,17 +1230,7 @@ fn a_restart_finds_everything_that_was_saved() {
     desk.tap("Tamm Mari");
     desk.tap("5");
     desk.save();
-    desk.stop();
-
-    let (h, store, to_app, fail_next_save, thread) = start(desk.dir.path(), LANDSCAPE, false);
-    (
-        desk.h,
-        desk.store,
-        desk.to_app,
-        desk.fail_next_save,
-        desk.thread,
-    ) = (h, store, to_app, fail_next_save, Some(thread));
-    desk.wait("the load", |app| app.phase == Phase::Ready);
+    desk.restart();
     assert_eq!(
         desk.app().screen,
         Screen::Main,
@@ -1200,27 +1247,19 @@ fn the_sync_chip_follows_the_sync_thread() {
         desk.has(strings::SYNC_OFFLINE),
         "nothing heard from sync yet"
     );
-    let status = |link, pending, last_ok_ms| {
-        Msg::Sync(SyncEvent::Status(SyncStatus {
-            link,
-            pending,
-            last_ok_ms,
-            last_error: None,
-            download: None,
-            blocker: None,
-        }))
-    };
-    desk.to_app.send(status(Link::Offline, 2, None)).unwrap();
-    desk.steps(2);
+    desk.status(SyncStatus {
+        pending: 2,
+        ..status(Link::Offline)
+    });
     assert!(desk.has(&format!(
         "{} · {}",
         strings::SYNC_OFFLINE,
         strings::pending_count(2)
     )));
-    desk.to_app
-        .send(status(Link::Online, 0, Some(NOW_MS - 60_000)))
-        .unwrap();
-    desk.steps(2);
+    desk.status(SyncStatus {
+        last_ok_ms: Some(NOW_MS - 60_000),
+        ..status(Link::Online)
+    });
     assert!(desk.has("14:31"));
 }
 
@@ -1228,18 +1267,10 @@ fn the_sync_chip_follows_the_sync_thread() {
 // Screenshots: look at them in target/ui/shots/app_*.png
 
 fn synced(desk: &mut Desk) {
-    let status = SyncStatus {
-        link: Link::Online,
-        pending: 0,
+    desk.status(SyncStatus {
         last_ok_ms: Some(NOW_MS),
-        last_error: None,
-        download: None,
-        blocker: None,
-    };
-    desk.to_app
-        .send(Msg::Sync(SyncEvent::Status(status)))
-        .unwrap();
-    desk.steps(2);
+        ..status(Link::Online)
+    });
 }
 
 fn shots(size: Vec2, suffix: &str) {
@@ -1408,4 +1439,767 @@ fn nothing_is_shown_before_the_store_has_loaded() {
     drop(h);
     store.shutdown();
     thread.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// First run and pairing
+
+fn paired(result: Result<&str, &str>) -> Msg {
+    Msg::Sync(SyncEvent::Paired(
+        result
+            .map(|name| Paired {
+                device_name: name.into(),
+            })
+            .map_err(str::to_owned),
+    ))
+}
+
+fn downloading(lane: Lane, remaining: u64) -> SyncStatus {
+    SyncStatus {
+        download: Some(Download { lane, remaining }),
+        ..status(Link::Syncing)
+    }
+}
+
+#[test]
+fn the_first_run_pairs_and_downloads_before_the_desk_opens() {
+    let mut desk = Desk::first_run(LANDSCAPE, false);
+    assert_eq!(desk.app().screen, Screen::Setup);
+    assert!(desk.has(strings::SETUP_INTRO) && !desk.has(strings::SEARCH_PLACEHOLDER));
+
+    // Nothing typed: nothing is asked of the portal.
+    desk.tap(strings::CONNECT);
+    assert!(desk.has(strings::SETUP_INCOMPLETE));
+
+    // An address is written in lower case. Plain http is warned about, not refused.
+    desk.type_on_setup("HTTP://PORTAAL.EE");
+    assert_eq!(desk.app().setup.url, "http://portaal.ee");
+    assert!(desk.has(strings::NOT_ENCRYPTED));
+    desk.tap(strings::PAIRING_CODE);
+    desk.type_on_setup("K7QM-2XPD");
+    assert_eq!(desk.app().setup.code, "K7QM-2XPD");
+
+    desk.tap(strings::CONNECT);
+    assert_eq!(desk.app().setup.step, Step::Connecting);
+    assert!(desk.has(strings::CONNECTING));
+    // While the portal is asked, the keys change nothing.
+    desk.type_on_setup("X");
+    assert_eq!(desk.app().setup.code, "K7QM-2XPD");
+
+    desk.send(paired(Err("wrong or expired code")));
+    let failed = |reason: &str| format!("{} {reason}", strings::CONNECT_FAILED);
+    assert!(desk.has(&failed("Vale või aegunud ühenduskood.")));
+    let setup = &desk.app().setup;
+    assert_eq!(
+        (setup.url.as_str(), setup.code.as_str()),
+        ("http://portaal.ee", "K7QM-2XPD"),
+        "the fields stay filled"
+    );
+    // A reason the app has no words for is shown as the sync thread gave it.
+    desk.tap(strings::CONNECT);
+    desk.send(paired(Err("teapot")));
+    assert!(desk.has(&failed("teapot")));
+
+    desk.tap(strings::CONNECT);
+    desk.send(paired(Ok("Tahvel 2")));
+    assert!(desk.has(&strings::paired_as("Tahvel 2")) && desk.has(strings::DOWNLOADING));
+    desk.status(downloading(Lane::Core, 40));
+    assert!(desk.has(&strings::downloading(strings::LANE_CORE, 40)));
+    desk.status(downloading(Lane::Directory, 20_000));
+    assert!(desk.has(&strings::downloading_directory(0, 20_000)));
+
+    // A request fails half way: said, with a way to try again; the rows so far are kept.
+    desk.download(&THREE_EVENTS);
+    assert_eq!(desk.app().screen, Screen::Setup);
+    assert!(desk.has(&format!("{} seeded", strings::DOWNLOAD_FAILED)) && desk.has(strings::RETRY));
+    desk.status(downloading(Lane::Directory, 9_659));
+    assert!(desk.has(&strings::downloading_directory(341, 10_000)));
+
+    // Everything is here: the desk opens on today's event.
+    desk.status(status(Link::Online));
+    assert_eq!(desk.app().screen, Screen::Main);
+    assert_eq!(desk.app().model.selected_event().unwrap().id, TODAY);
+    assert!(desk.has("Aas Aino"));
+}
+
+#[test]
+fn the_first_run_can_be_left_and_pairing_found_again() {
+    let mut desk = Desk::first_run(LANDSCAPE, false);
+    desk.tap(strings::CONTINUE_OFFLINE);
+    // Nothing to register for yet: the empty event list offers the pairing.
+    assert_eq!(desk.app().screen, Screen::Events);
+    assert!(desk.has(strings::PAIR) && !desk.has(strings::FORCE_SYNC));
+    desk.tap(strings::PAIR);
+    assert_eq!(desk.app().screen, Screen::Setup);
+    desk.tap(strings::CONTINUE_OFFLINE);
+    // And so do the settings.
+    desk.tap(strings::SETTINGS);
+    assert_eq!(desk.app().screen, Screen::Settings);
+    desk.status(SyncStatus {
+        blocker: Some(Blocker::NotPaired),
+        ..status(Link::Offline)
+    });
+    assert!(desk.has(strings::NOT_PAIRED) && desk.has(strings::NOT_PAIRED_ADVICE));
+    desk.scroll_and_tap(strings::REPAIR);
+    assert_eq!(desk.app().screen, Screen::Setup);
+}
+
+#[test]
+fn pairing_again_from_settings_keeps_what_the_tablet_holds() {
+    let mut desk = Desk::landscape();
+    desk.store
+        .set_setting(Setting::PortalUrl("https://portaal.ee".into()));
+    desk.wait("the setting", |app| !app.settings.portal_url.is_empty());
+    desk.tap("T");
+    desk.tap("Tamm Mari");
+    desk.tap("5");
+    desk.save();
+    let log = desk.log();
+    assert!(!log.is_empty());
+
+    desk.tap(strings::SETTINGS);
+    assert!(desk.has(&format!("{}: https://portaal.ee", strings::PORTAL_ADDRESS)));
+    desk.scroll_and_tap(strings::REPAIR);
+    assert_eq!(desk.app().screen, Screen::Setup);
+    assert!(desk.has(strings::SETUP_REPAIR_INTRO) && !desk.has(strings::CONTINUE_OFFLINE));
+    // The address is known: the keys go to the code.
+    desk.type_on_setup("AB12CD34");
+    let setup = &desk.app().setup;
+    assert_eq!(
+        (setup.url.as_str(), setup.code.as_str()),
+        ("https://portaal.ee", "AB12CD34")
+    );
+    // `Tagasi` leaves without pairing.
+    desk.tap(strings::BACK);
+    assert_eq!(desk.app().screen, Screen::Settings);
+
+    desk.scroll_and_tap(strings::REPAIR);
+    desk.type_on_setup("AB12CD34");
+    desk.tap(strings::CONNECT);
+    desk.send(paired(Ok("Tahvel 2")));
+    desk.status(status(Link::Online));
+    assert_eq!(desk.app().screen, Screen::Settings, "back where it began");
+    desk.tap(strings::BACK);
+    assert_eq!(desk.app().screen, Screen::Main);
+    assert_eq!(course_of(desk.registration(MARI)), Some("ev-today-c5"));
+    assert_eq!(desk.log(), log, "the event log is as it was");
+}
+
+// ---------------------------------------------------------------------------
+// Sync status and settings
+
+#[test]
+fn a_tablet_the_portal_refuses_says_so_and_goes_on_registering() {
+    let mut desk = Desk::landscape();
+    desk.status(SyncStatus {
+        pending: 3,
+        last_error: Some("device revoked".into()),
+        blocker: Some(Blocker::NeedsPairing),
+        ..status(Link::Offline)
+    });
+    let chip = format!(
+        "{} · {}",
+        strings::CHIP_PAIR_AGAIN,
+        strings::pending_count(3)
+    );
+    assert!(desk.has(&chip));
+    desk.tap("T");
+    desk.tap("Tamm Mari");
+    desk.tap("5");
+    desk.save();
+    assert_eq!(course_of(desk.registration(MARI)), Some("ev-today-c5"));
+
+    // The chip opens the sync status: what is wrong and what to do, in words.
+    desk.tap(&chip);
+    assert_eq!(desk.app().screen, Screen::Settings);
+    for line in [
+        strings::DEVICE_REJECTED.to_owned(),
+        strings::DEVICE_REJECTED_ADVICE.to_owned(),
+        strings::pending_changes(3),
+        strings::last_sync(strings::NEVER),
+        strings::last_error("device revoked"),
+    ] {
+        assert!(desk.has(&line), "{line}");
+    }
+    desk.tap(strings::BACK);
+
+    desk.status(SyncStatus {
+        last_ok_ms: Some(NOW_MS - 26 * 3_600_000),
+        last_error: Some("no network".into()),
+        blocker: Some(Blocker::NeedsUpdate),
+        ..status(Link::Offline)
+    });
+    desk.tap(strings::CHIP_UPDATE);
+    for line in [
+        strings::NEEDS_UPDATE.to_owned(),
+        strings::NEEDS_UPDATE_ADVICE.to_owned(),
+        strings::last_sync("18.12 12:32"),
+        strings::last_error("Võrguühendus puudub."),
+    ] {
+        assert!(desk.has(&line), "{line}");
+    }
+
+    // A download in progress is told here too.
+    desk.status(downloading(Lane::Registrations, 120));
+    assert!(desk.has(strings::SYNC_RUNNING));
+    assert!(desk.has(&strings::downloading(strings::LANE_REGISTRATIONS, 120)));
+
+    // "Laadi kõik uuesti" asks first.
+    desk.tap(strings::REFRESH_ALL);
+    assert!(desk.has(strings::REFRESH_CONFIRM));
+    desk.tap(strings::CANCEL);
+    assert!(!desk.has(strings::REFRESH_CONFIRM));
+    desk.tap(strings::REFRESH_ALL);
+    desk.tap(strings::REFRESH_YES);
+    assert!(!desk.has(strings::REFRESH_CONFIRM));
+}
+
+#[test]
+fn a_backup_file_that_cannot_be_written_is_marked_and_explained() {
+    let mut desk = Desk::landscape();
+    desk.send(Msg::Store(StoreEvent::JournalFailed("disk full".into())));
+    let chip = format!(
+        "{} · {}",
+        strings::SYNC_OFFLINE,
+        strings::CHIP_BACKUP_FAILED
+    );
+    assert!(desk.has(&chip));
+    desk.tap(&chip);
+    for line in [
+        strings::BACKUP_FAILED,
+        strings::BACKUP_FAILED_ADVICE,
+        "disk full",
+    ] {
+        assert!(desk.has(line), "{line}");
+    }
+}
+
+#[test]
+fn the_text_size_changes_at_once_and_survives_a_restart() {
+    let mut desk = Desk::landscape();
+    desk.tap(strings::SETTINGS);
+    assert!(desk.has(&strings::percent(100)));
+    desk.scroll_and_tap(strings::TEXT_LARGER);
+    assert_eq!(desk.app().settings.text_scale_percent, 117);
+    assert!(desk.has(&strings::percent(117)));
+    for _ in 0..5 {
+        desk.tap(strings::TEXT_SMALLER);
+    }
+    assert_eq!(
+        desk.app().settings.text_scale_percent,
+        67,
+        "the smallest step is the end"
+    );
+    desk.tap(strings::TEXT_LARGER);
+    assert_eq!(desk.app().settings.text_scale_percent, 83);
+
+    desk.restart();
+    assert_eq!(desk.app().settings.text_scale_percent, 83);
+    assert_eq!(desk.app().screen, Screen::Main);
+}
+
+#[test]
+fn choosing_the_hardware_keyboard_puts_the_in_app_keyboard_away() {
+    let mut desk = Desk::landscape();
+    desk.tap(strings::SETTINGS);
+    desk.scroll_and_tap(strings::KEYBOARD_NONE);
+    assert_eq!(desk.app().settings.keyboard, KeyboardMode::System);
+    desk.tap(strings::BACK);
+
+    desk.tap(strings::SEARCH_PLACEHOLDER);
+    assert!(desk.app().keyboard_open, "the field is active");
+    desk.type_on_hardware("tam");
+    assert!(desk.has("Tamm Mari"));
+    // Where the keys were, there are none.
+    desk.type_on_keyboard("X");
+    assert_eq!(desk.app().query.text, "tam");
+
+    // Nor on the pairing screen; and the choice is kept.
+    desk.restart();
+    assert_eq!(desk.app().settings.keyboard, KeyboardMode::System);
+    desk.tap(strings::SETTINGS);
+    desk.scroll_and_tap(strings::REPAIR);
+    desk.type_on_setup("X");
+    desk.type_on_hardware("ab12");
+    assert_eq!(desk.app().setup.url, "ab12");
+
+    // Back to the in-app keyboard: its keys type again.
+    desk.tap(strings::BACK);
+    desk.scroll_and_tap(strings::KEYBOARD_APP);
+    desk.scroll_and_tap(strings::REPAIR);
+    desk.type_on_setup("X");
+    assert_eq!(desk.app().setup.url, "x");
+}
+
+// ---------------------------------------------------------------------------
+// Info pages, all registrations
+
+/// Things the portal's editor does not write today: none of it may panic.
+fn odd_info_page() -> serde_json::Value {
+    let doc = r##"{ "type": "doc", "content": [
+        { "type": "heading", "attrs": { "level": 9, "textAlign": "left" }, "content": [{ "type": "text", "text": "Tase 9" }] },
+        { "type": "heading", "attrs": { "level": "kaks" }, "content": [{ "type": "text", "text": "Tase tekstina" }] },
+        { "type": "heading" },
+        { "type": "orderedList", "attrs": { "start": 18446744073709551615 }, "content": [
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "viimane number" }] }] },
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "ja üks veel" }] }] }
+        ] },
+        { "type": "orderedList", "attrs": { "start": -3 }, "content": [
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "negatiivne algus" }] }] }
+        ] },
+        { "type": "orderedList", "attrs": { "start": 9 }, "content": [
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "üheksa" }] }] },
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "kümme" }] }] },
+            { "type": "paragraph" },
+            5
+        ] },
+        { "type": "bulletList" },
+        { "type": "bulletList", "content": [
+            { "type": "listItem" },
+            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "pärast tühja" }] }] }
+        ] },
+        { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "nimekirjata punkt" }] }] },
+        { "type": "table", "content": [{ "type": "tableRow", "content": [
+            { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "tundmatu tabeli lahter" }] }] }
+        ] }] },
+        { "type": "image", "attrs": { "src": "kaart.png" } },
+        { "type": 7 }, "paljas tekst", null, 42, [], {},
+        { "type": "paragraph", "content": "pole massiiv" },
+        { "type": "paragraph", "attrs": null, "content": [
+            { "type": "text" },
+            { "type": "text", "text": 5 },
+            { "type": "text", "text": "märgid tekstina ", "marks": "bold" },
+            { "type": "text", "text": "kõik korraga", "marks": [
+                null, 3, { "type": "sparkle" }, { "type": "link" }, { "type": "link", "attrs": { "href": 7 } },
+                { "type": "highlight", "attrs": { "color": null } }, { "type": "highlight" },
+                { "type": "highlight", "attrs": { "color": "#FFE066" } }, { "type": "highlight", "attrs": { "color": "mingi" } },
+                { "type": "bold" }, { "type": "italic" }, { "type": "strike" }, { "type": "underline" }
+            ] },
+            { "type": "emoji", "attrs": { "name": "tundmatu" } },
+            { "type": "hardBreak" }, { "type": "hardBreak" }
+        ] },
+        { "type": "paragraph", "attrs": { "textAlign": "justify" }, "content": [] },
+        { "type": "paragraph", "attrs": { "textAlign": 3 }, "content": [{ "type": "text", "text": "joondus numbrina" }] },
+        { "type": "blockquote" },
+        { "type": "blockquote", "content": [{ "type": "blockquote", "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "tsitaat tsitaadis" }] }
+        ] }] },
+        { "type": "horizontalRule", "content": [{ "type": "text", "text": "joone sees" }] }
+    ] }"##;
+    serde_json::from_str(doc).unwrap()
+}
+
+fn info_pages(desk: &mut Desk) {
+    let page = |id: &str, title: &str, sort_order, doc| {
+        Change::Put(Row::InfoPage(InfoPage {
+            id: id.into(),
+            title: title.into(),
+            sort_order,
+            doc,
+        }))
+    };
+    desk.store.apply_page(Page {
+        lane: Lane::Core,
+        changes: vec![
+            page("ip-odd", "Veider leht", 2, odd_info_page()),
+            page("ip-guide", "Juhend", 1, sample_info_page()),
+            page("ip-empty", "Tühi", 3, serde_json::Value::Null),
+        ],
+        next_cursor: 2,
+        epoch: "epoch-1".into(),
+        lane_done: true,
+    });
+    desk.wait("the info pages", |app| app.model.info_pages().len() == 3);
+}
+
+#[test]
+fn info_pages_render_whatever_the_document_holds() {
+    let mut desk = Desk::landscape();
+    assert!(
+        !desk.has(strings::INFO_PAGES),
+        "no pages, no button for them"
+    );
+    info_pages(&mut desk);
+    desk.tap(strings::INFO_PAGES);
+    assert_eq!(desk.app().screen, Screen::Info);
+    // In the portal's order, the first one open.
+    let titles: Vec<_> = desk
+        .app()
+        .model
+        .info_pages()
+        .iter()
+        .map(|page| page.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Juhend", "Veider leht", "Tühi"]);
+    for title in ["Veider leht", "Tühi", "Juhend"] {
+        desk.tap(title);
+        desk.steps(3);
+    }
+
+    // A page deleted in the portal while it is open: the one left is shown.
+    desk.tap("Tühi");
+    desk.store.apply_page(Page {
+        lane: Lane::Core,
+        changes: vec![Change::Del(or_core::Key::InfoPage("ip-empty".into()))],
+        next_cursor: 3,
+        epoch: "epoch-1".into(),
+        lane_done: true,
+    });
+    desk.wait("the deletion", |app| app.model.info_pages().len() == 2);
+    desk.steps(2);
+    desk.tap(strings::BACK);
+    assert_eq!(desk.app().screen, Screen::Main);
+}
+
+fn open_competitor(desk: &Desk) -> Option<&str> {
+    let panel = desk.app().panel.as_ref()?;
+    Some(panel.draft.competitor_id())
+}
+
+#[test]
+fn the_table_of_all_registrations_lists_totals_and_opens_a_person() {
+    let mut desk = Desk::landscape();
+    // A voucher pays for Jüri: a second payment method beside cash.
+    desk.search("TAMM J");
+    desk.tap("Tamm Jüri");
+    desk.tap("4");
+    desk.save();
+    desk.tap(strings::CLEAR_SEARCH);
+
+    desk.tap(strings::SEE_ALL);
+    assert_eq!(desk.app().screen, Screen::Registrations);
+    let rows = desk.app().model.registrations();
+    let paid = |rows: &[Registration]| rows.iter().map(|row| row.paid_cents).sum::<i64>();
+    assert_eq!(
+        (rows.len(), paid(rows), rows[0].competitor_id.as_str()),
+        (14, 13 * 800, JYRI),
+        "today's, newest first"
+    );
+    assert_eq!(
+        paid(&rows[..4]),
+        desk.app().model.totals()[2],
+        "the same rows the recents add up"
+    );
+    let total = strings::registrations_total(14, &strings::eur(paid(rows)));
+    let methods = format!(
+        "{}     {}",
+        strings::method_total(strings::PAYMENT_CASH, 13, &strings::eur(13 * 800)),
+        strings::method_total(strings::PAYMENT_OTHER, 1, &strings::eur(0)),
+    );
+    assert!(desk.has(&total), "{total}");
+    assert!(desk.has(&methods), "{methods}");
+
+    // Only the rows in view are built.
+    let oldest = bulk(321).1;
+    assert_eq!(rows[13].competitor_id, bulk(321).0);
+    assert!(desk.has("Tamm Jüri") && desk.has("Kask Peeter") && !desk.has(&oldest));
+
+    desk.tap("Kask Peeter");
+    assert_eq!(desk.app().screen, Screen::Main);
+    assert_eq!(open_competitor(&desk), Some(PEETER));
+
+    // A cancelled registration leaves the table.
+    desk.tap(strings::CANCEL);
+    desk.tap(strings::SEE_ALL);
+    desk.tap(strings::BACK);
+    assert_eq!(desk.app().screen, Screen::Main);
+}
+
+// ---------------------------------------------------------------------------
+// SI reader
+
+fn toast(desk: &Desk) -> Option<&str> {
+    desk.app()
+        .toast
+        .as_ref()
+        .map(|toast| toast.message.as_str())
+}
+
+#[test]
+fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
+    let mut desk = Desk::landscape();
+    let chip = |card: &str| format!("{} {card}", strings::SI_READER);
+    assert!(desk.has(&chip("–")), "no reader yet");
+    desk.send(Msg::Si(SiEvent::Connected {
+        port: "COM3".into(),
+    }));
+    assert!(desk.has(strings::SI_READER));
+    desk.tap(strings::SI_READER);
+    assert_eq!(toast(&desk), Some("SI lugeja ühendatud (COM3)"));
+
+    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+    assert_eq!(open_competitor(&desk), Some(MARI));
+    assert!(desk.has(strings::SI_READER), "nothing waits on the chip");
+    desk.send(Msg::Si(SiEvent::CardRemoved));
+    assert_eq!(open_competitor(&desk), Some(MARI));
+
+    // A panel nobody touched gives way to the next card; here the same one again.
+    desk.tap(strings::CANCEL);
+    desk.tap("K");
+    desk.tap("Kask Peeter");
+    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+    assert_eq!(open_competitor(&desk), Some(MARI));
+
+    // Unsaved input stays: the card waits on the chip and a toast says whose it is.
+    desk.tap(strings::CANCEL);
+    desk.tap("Kask Peeter");
+    desk.tap("3");
+    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+    assert_eq!(open_competitor(&desk), Some(PEETER));
+    assert_eq!(
+        toast(&desk),
+        Some("SI-kaart ootab: Tamm Mari. Salvesta või loobu enne.")
+    );
+    desk.save();
+    assert_eq!(
+        course_of(desk.registration(PEETER)),
+        Some("ev-today-c3"),
+        "the choice was still there"
+    );
+    desk.tap(&chip("8001234"));
+    assert_eq!(open_competitor(&desk), Some(MARI));
+    desk.tap(strings::CANCEL);
+
+    // Nobody has this card: the number goes to the search.
+    desk.send(Msg::Si(SiEvent::Card(555)));
+    assert_eq!(open_competitor(&desk), None);
+    assert_eq!(desk.app().query.text, "555");
+    assert_eq!(toast(&desk), Some(strings::si_card_unknown(555).as_str()));
+    assert!(!desk.has(&strings::add_with_code("555")), "a card number is not a code to add someone under");
+    // A card that only starts like someone's is not theirs.
+    desk.send(Msg::Si(SiEvent::Card(800_123)));
+    assert_eq!(
+        (open_competitor(&desk), desk.app().query.text.as_str()),
+        (None, "800123")
+    );
+
+    // A card read while another screen is up waits for the desk.
+    desk.tap(strings::SETTINGS);
+    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+    assert_eq!(
+        (desk.app().screen, open_competitor(&desk)),
+        (Screen::Settings, None)
+    );
+    desk.tap(strings::BACK);
+    desk.tap(&chip("8001234"));
+    assert_eq!(open_competitor(&desk), Some(MARI));
+
+    desk.send(Msg::Si(SiEvent::Disconnected));
+    assert!(desk.has(&chip("–")));
+}
+
+// ---------------------------------------------------------------------------
+// Birth correction by year
+
+#[test]
+fn a_birth_year_alone_corrects_the_data() {
+    let mut desk = Desk::landscape();
+    let pad_up = |desk: &Desk| desk.app().panel.as_ref().unwrap().pad_rect.is_some();
+    desk.search("SEPP");
+    desk.tap("Sepp Karl");
+    desk.tap(strings::MALE);
+    desk.tap(strings::DOB);
+    // No month 80: these four digits can only be a year.
+    desk.type_on_pad("1980");
+    assert!(!pad_up(&desk));
+    desk.tap("5");
+    desk.save();
+    let born = Birth::Year(1980);
+    assert_eq!(
+        desk.app().model.effective(KARL),
+        (Some(Gender::Male), Some(born))
+    );
+    assert_eq!(
+        desk.registration(KARL).unwrap().competition_group_id,
+        "cg-m40"
+    );
+    let log = desk.log();
+    let [.., corrected, _saved] = log.as_slice() else {
+        panic!("{log:?}")
+    };
+    assert_eq!(
+        *corrected,
+        LocalEvent::CompetitorCorrected {
+            competitor_id: KARL.into(),
+            gender: Some(Gender::Male),
+            birth: Some(born)
+        }
+    );
+
+    // 2005 may be the year or the start of 20.05.…: the pad waits, and Save
+    // takes the four digits as the year.
+    desk.tap("Sepp Karl");
+    desk.tap(strings::FIX_DATA);
+    desk.tap(strings::DOB);
+    desk.type_on_pad("2005");
+    assert!(pad_up(&desk));
+    desk.save();
+    assert_eq!(
+        desk.app().model.effective(KARL),
+        (Some(Gender::Male), Some(Birth::Year(2005)))
+    );
+
+    // And typing on makes it the date.
+    desk.tap("Sepp Karl");
+    desk.tap(strings::FIX_DATA);
+    desk.tap(strings::DOB);
+    desk.type_on_pad("20051987");
+    assert!(!pad_up(&desk));
+    desk.save();
+    let born = Birth::Date("1987-05-20".parse().unwrap());
+    assert_eq!(desk.app().model.effective(KARL).1, Some(born));
+}
+
+// ---------------------------------------------------------------------------
+// Screenshots of the secondary screens
+
+fn shots_screens(size: Vec2, suffix: &str) {
+    let name = |screen: &str| format!("app_{screen}_{suffix}.png");
+
+    // The first run: pairing, a failed try, the first download.
+    let mut desk = Desk::first_run(size, true);
+    shot(&mut desk.h, &name("setup"));
+    desk.type_on_setup("HTTP://PORTAAL.NELJAPAEVAK.EE");
+    desk.tap(strings::PAIRING_CODE);
+    desk.type_on_setup("K7QM-2XPD");
+    desk.tap(strings::CONNECT);
+    shot(&mut desk.h, &name("setup_connecting"));
+    desk.send(paired(Err("wrong or expired code")));
+    shot(&mut desk.h, &name("setup_failed"));
+    desk.tap(strings::CONNECT);
+    desk.send(paired(Ok("Tahvel 2")));
+    desk.status(downloading(Lane::Core, 40));
+    shot(&mut desk.h, &name("setup_download_core"));
+    desk.download(&THREE_EVENTS);
+    desk.status(downloading(Lane::Directory, 1_159));
+    shot(&mut desk.h, &name("setup_download"));
+    desk.status(SyncStatus {
+        last_error: Some("timeout: global".into()),
+        ..status(Link::Offline)
+    });
+    shot(&mut desk.h, &name("setup_download_failed"));
+    desk.status(SyncStatus {
+        last_ok_ms: Some(NOW_MS),
+        ..status(Link::Online)
+    });
+    assert_eq!(desk.app().screen, Screen::Main);
+
+    // What pairing stores, as the settings show it.
+    for setting in [
+        Setting::PortalUrl("https://portaal.neljapaevak.ee".into()),
+        Setting::DeviceName("Tahvel 2".into()),
+    ] {
+        desk.store.set_setting(setting);
+    }
+    desk.wait("the settings", |app| !app.settings.device_name.is_empty());
+    desk.send(Msg::Si(SiEvent::Connected {
+        port: "COM3".into(),
+    }));
+    info_pages(&mut desk);
+
+    // All registrations, with more than one payment method.
+    desk.tap("T");
+    desk.tap("Tamm Mari");
+    desk.tap("5");
+    desk.save();
+    desk.search("TAMM J");
+    desk.tap("Tamm Jüri");
+    desk.tap("4");
+    desk.save();
+    desk.tap(strings::CLEAR_SEARCH);
+    if !desk.has(strings::SEE_ALL) {
+        // Portrait: the recents strip is folded to one line.
+        desk.tap_at(Pos2::new(size.x / 2.0, size.y - 20.0));
+    }
+    desk.tap(strings::SEE_ALL);
+    assert_eq!(desk.app().screen, Screen::Registrations);
+    shot(&mut desk.h, &name("registrations"));
+    desk.tap(strings::BACK);
+
+    // A card read over unsaved input waits on the SI chip.
+    desk.search("KASK");
+    desk.tap("Kask Peeter");
+    desk.tap("3");
+    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+    shot(&mut desk.h, &name("si_waiting"));
+    desk.tap(strings::CANCEL);
+    desk.tap(strings::CLEAR_SEARCH);
+    desk.send(Msg::Si(SiEvent::Card(555)));
+    shot(&mut desk.h, &name("si_unknown"));
+    desk.tap(strings::CLEAR_SEARCH);
+
+    // A year alone in the correction block.
+    desk.search("SEPP");
+    desk.tap("Sepp Karl");
+    desk.tap(strings::DOB);
+    desk.type_on_pad("2005");
+    shot(&mut desk.h, &name("fix_year"));
+    desk.tap(strings::CANCEL);
+    desk.tap(strings::CLEAR_SEARCH);
+
+    desk.tap(strings::INFO_PAGES);
+    shot(&mut desk.h, &name("info"));
+    desk.tap("Veider leht");
+    shot(&mut desk.h, &name("info_odd"));
+    desk.tap(strings::BACK);
+
+    // Settings: all is well; then the portal refuses the tablet and the backup file fails.
+    desk.tap(strings::SETTINGS);
+    shot(&mut desk.h, &name("settings"));
+    desk.scroll_and_tap(strings::REFRESH_ALL);
+    shot(&mut desk.h, &name("settings_confirm"));
+    desk.tap(strings::CANCEL);
+    desk.h.get_by_label(strings::REPAIR).scroll_to_me();
+    shot(&mut desk.h, &name("settings_device"));
+    desk.scroll_and_tap(strings::REPAIR);
+    shot(&mut desk.h, &name("setup_again"));
+    desk.tap(strings::BACK);
+    desk.tap(strings::BACK);
+    desk.status(SyncStatus {
+        pending: 3,
+        last_ok_ms: Some(NOW_MS - 26 * 3_600_000),
+        last_error: Some("device revoked".into()),
+        blocker: Some(Blocker::NeedsPairing),
+        ..status(Link::Offline)
+    });
+    desk.send(Msg::Store(StoreEvent::JournalFailed(
+        "journal.jsonl: No space left on device (os error 28)".into(),
+    )));
+    shot(&mut desk.h, &name("main_refused"));
+    desk.tap(&format!(
+        "{} · {} · {}",
+        strings::CHIP_PAIR_AGAIN,
+        strings::pending_count(3),
+        strings::CHIP_BACKUP_FAILED
+    ));
+    shot(&mut desk.h, &name("settings_refused"));
+
+    // The largest text.
+    for _ in 0..4 {
+        desk.scroll_and_tap(strings::TEXT_LARGER);
+    }
+    assert_eq!(desk.app().settings.text_scale_percent, 167);
+    shot(&mut desk.h, &name("settings_scale_2_5_text"));
+    desk.h.get_by_label(strings::DEVICE_REJECTED).scroll_to_me();
+    shot(&mut desk.h, &name("settings_scale_2_5"));
+    desk.h.get_by_label(strings::REPAIR).scroll_to_me();
+    shot(&mut desk.h, &name("settings_scale_2_5_device"));
+    desk.tap(strings::BACK);
+    desk.tap(strings::SEE_ALL);
+    shot(&mut desk.h, &name("registrations_scale_2_5"));
+    desk.tap(strings::BACK);
+    desk.tap(strings::INFO_PAGES);
+    shot(&mut desk.h, &name("info_scale_2_5"));
+}
+
+#[test]
+fn shots_app_screens_landscape() {
+    let _gpu = gpu();
+    shots_screens(LANDSCAPE, "landscape");
+}
+
+#[test]
+fn shots_app_screens_portrait() {
+    let _gpu = gpu();
+    shots_screens(PORTRAIT, "portrait");
 }

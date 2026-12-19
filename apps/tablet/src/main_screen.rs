@@ -18,8 +18,8 @@ use crate::panel::{self, Action};
 use crate::strings;
 use crate::theme::{self, CHROME_FONT, CHROME_SCALE, GAP, PAD, color, regular};
 use crate::widgets::{
-    self, ButtonKind, Header, HeaderAction, JumpAction, Marks, RowData, RowState, SearchAction,
-    SyncState, region,
+    self, ButtonKind, Header, HeaderAction, JumpAction, Marks, RecentsAction, RowData, RowState,
+    SearchAction, SiState, SyncState, region,
 };
 
 /// How long a saved row stays tinted.
@@ -136,21 +136,44 @@ impl App {
             sync,
             pending,
             info: !self.model.info_pages().is_empty(),
+            backup_failed: self.journal_error.is_some(),
         };
         if let Some(action) = widgets::header(ui, rect, &header) {
             self.header_action(action);
         }
     }
 
-    /// Where the header's buttons arrive. Settings, sync details and info pages
-    /// have no screen yet.
+    /// Where the header's buttons arrive. An open panel stays as it is behind
+    /// the other screens.
     pub(crate) fn header_action(&mut self, action: HeaderAction) {
+        self.keyboard_open = false;
         match action {
-            HeaderAction::Event => {
-                self.screen = Screen::Events;
-                self.keyboard_open = false;
-            }
-            HeaderAction::Settings | HeaderAction::Sync | HeaderAction::Info => {}
+            HeaderAction::Event => self.screen = Screen::Events,
+            // The sync details are the top of the settings.
+            HeaderAction::Settings | HeaderAction::Sync => self.open_settings(),
+            HeaderAction::Info => self.screen = Screen::Info,
+        }
+    }
+
+    /// The SI chip: a card that waits is opened by a tap; otherwise the tap
+    /// says whether a reader is there (the serial thread looks for one by itself).
+    fn si_chip(&mut self, ui: &mut Ui) {
+        let card = self
+            .si_card
+            .filter(|_| self.si_waiting)
+            .map(|card| card.to_string());
+        let state = match (&card, &self.si_port) {
+            (Some(card), _) => SiState::Card(card),
+            (None, Some(_)) => SiState::Ready,
+            (None, None) => SiState::Disconnected,
+        };
+        if !widgets::si_chip(ui, state).clicked() {
+            return;
+        }
+        match (self.si_card.filter(|_| self.si_waiting), &self.si_port) {
+            (Some(card), _) => self.read_card(card),
+            (None, Some(port)) => self.notify(strings::si_reader_on(port)),
+            (None, None) => self.notify(strings::SI_NOT_CONNECTED.to_owned()),
         }
     }
 
@@ -170,7 +193,7 @@ impl App {
                 if new.clicked() {
                     self.open_new_competitor("");
                 }
-                // The SI chip goes here once a reader has been set up.
+                self.si_chip(ui);
                 let field = ui.available_rect_before_wrap();
                 match widgets::search_field(
                     ui,
@@ -377,7 +400,9 @@ impl App {
         region(ui, "list", rows_rect, |ui| {
             ui.painter().rect_filled(rows_rect, 0, color::SURFACE);
             if total == 0 {
-                add_code = empty_list(ui, rows_rect, hits.is_some(), &self.query.text);
+                // A card number that found nobody is not a code to add someone under.
+                let from_card = self.si_card.is_some_and(|card| card.to_string() == self.query.text.trim());
+                add_code = empty_list(ui, rows_rect, hits.is_some(), !from_card, &self.query.text);
                 return;
             }
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -539,8 +564,9 @@ impl App {
         );
         let (header, _) = rect.split_top_bottom_at_y(rect.top() + 64.0);
         let count = self.model.registrations().len();
-        // "Vaata kõiki" has no screen yet.
-        widgets::recents_header(ui, header, count, None);
+        if widgets::recents_header(ui, header, count, None).is_some() {
+            self.screen = Screen::Registrations;
+        }
         ui.painter().hline(
             rect.x_range(),
             header.bottom() - 0.5,
@@ -659,8 +685,10 @@ impl App {
         }
 
         let (header, _) = rect.split_top_bottom_at_y(rect.top() + RECENTS_HEADER);
-        if widgets::recents_header(ui, header, count, Some(Icon::ChevronDown)) {
-            self.recents_expanded = false;
+        match widgets::recents_header(ui, header, count, Some(Icon::ChevronDown)) {
+            Some(RecentsAction::SeeAll) => self.screen = Screen::Registrations,
+            Some(RecentsAction::Collapse) => self.recents_expanded = false,
+            None => {}
         }
         if count == 0 {
             empty_note(
@@ -724,7 +752,9 @@ fn sync_chip<'a>(status: Option<&SyncStatus>, last_ok: Option<&'a str>) -> (Sync
         return (SyncState::Offline, 0);
     };
     let state = match (status.blocker, status.link) {
-        (Some(Blocker::NeedsPairing | Blocker::NeedsUpdate), _) => SyncState::Error,
+        // The portal refuses this tablet: said on the chip, the desk works on.
+        (Some(Blocker::NeedsPairing), _) => SyncState::Error(strings::CHIP_PAIR_AGAIN),
+        (Some(Blocker::NeedsUpdate), _) => SyncState::Error(strings::CHIP_UPDATE),
         (_, Link::Syncing) => SyncState::Syncing,
         (_, Link::Online) => SyncState::Synced(last_ok.unwrap_or("–")),
         (_, Link::Offline) => SyncState::Offline,
@@ -780,7 +810,7 @@ fn empty_note(ui: &Ui, at: egui::Pos2, text: &str) {
 
 /// Nothing to list. For a search by number that found nobody, offers to add
 /// that code: returns it when the button was tapped.
-fn empty_list(ui: &mut Ui, rect: Rect, searching: bool, query: &str) -> Option<String> {
+fn empty_list(ui: &mut Ui, rect: Rect, searching: bool, offer_add: bool, query: &str) -> Option<String> {
     let message = if searching {
         strings::NO_COMPETITORS_FOUND
     } else {
@@ -801,7 +831,7 @@ fn empty_list(ui: &mut Ui, rect: Rect, searching: bool, query: &str) -> Option<S
     );
 
     let code = query.trim();
-    if !searching || code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !searching || !offer_add || code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let size = vec2((rect.width() - 2.0 * PAD).min(480.0), 56.0);

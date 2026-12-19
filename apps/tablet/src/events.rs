@@ -5,6 +5,7 @@ use egui::scroll_area::ScrollSource;
 use egui::{Align2, Color32, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::app::{App, Screen, date_text};
+use crate::icons::Icon;
 use crate::strings;
 use crate::theme::{
     self, CHROME_FONT, CHROME_SCALE, GAP, PAD, RADIUS, RADIUS_BADGE, SECTION_GAP, color, regular,
@@ -71,6 +72,12 @@ impl App {
             self.confirm_event = None;
             self.screen = Screen::Main;
             return;
+        }
+        // With no event open this is the first screen: the way to the settings.
+        let gear = header.with_min_x(header.right() - 56.0);
+        if widgets::icon_button(ui, gear, Icon::Gear, strings::SETTINGS, Color32::WHITE).clicked() {
+            self.confirm_event = None;
+            return self.open_settings();
         }
 
         let today = self.today;
@@ -192,6 +199,17 @@ impl App {
     }
 
     fn no_events(&mut self, ui: &mut Ui, body: Rect) {
+        // Not paired, a sync has nothing to ask: offer the pairing instead.
+        let paired = !self.settings.device_token.is_empty();
+        let (hint, icon, label) = if paired {
+            (
+                strings::EVENT_NONE_HINT,
+                Some(Icon::Sync),
+                strings::FORCE_SYNC,
+            )
+        } else {
+            (strings::NOT_PAIRED, None, strings::PAIR)
+        };
         let painter = ui.painter();
         let center = body.center() - vec2(0.0, 80.0);
         painter.text(
@@ -204,24 +222,21 @@ impl App {
         painter.text(
             center + vec2(0.0, 40.0),
             Align2::CENTER_CENTER,
-            strings::EVENT_NONE_HINT,
+            hint,
             regular(CHROME_FONT),
             color::INK_700,
         );
         let size = vec2(260.0, 64.0);
         let button = Rect::from_min_size(pos2(center.x - size.x / 2.0, center.y + 80.0), size);
-        let sync_now = region(ui, "sync-now", button, |ui| {
-            widgets::button(
-                ui,
-                size,
-                ButtonKind::Secondary,
-                Some(crate::icons::Icon::Sync),
-                strings::FORCE_SYNC,
-                CHROME_SCALE,
-            )
-            .clicked()
+        let tapped = region(ui, "sync-now", button, |ui| {
+            widgets::button(ui, size, ButtonKind::Secondary, icon, label, CHROME_SCALE).clicked()
         });
-        if sync_now && let Some(sync) = &self.sync {
+        if !tapped {
+            return;
+        }
+        if !paired {
+            self.open_setup(Screen::Main);
+        } else if let Some(sync) = &self.sync {
             sync.sync_now();
         }
     }

@@ -5,17 +5,19 @@
 
 use std::sync::Arc;
 
+use egui::scroll_area::ScrollSource;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Color32, FontId, Galley, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
-    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Color32, FontId, Galley, Painter, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::icons::{self, Icon};
 use crate::layout::{self, QUICK_JUMP_CELL};
 use crate::strings;
 use crate::theme::{
-    self, CHROME_FONT, GAP, PAD, RADIUS, RADIUS_BADGE, RADIUS_PANEL, color, regular, semibold,
+    self, CHROME_FONT, GAP, PAD, RADIUS, RADIUS_BADGE, RADIUS_PANEL, SECTION_GAP, color, regular,
+    semibold,
 };
 
 /// Runs `add_contents` in a child ui that fills `rect` and is clipped to it.
@@ -31,6 +33,40 @@ pub fn region<R>(
     let mut child = ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     add_contents(&mut child)
+}
+
+/// The body of a secondary page: it scrolls, and `add_contents` gets a centred
+/// column at most `max_width` wide. `to_top` puts a page that was just opened
+/// back at its start.
+pub fn page(
+    ui: &mut Ui,
+    salt: &str,
+    rect: Rect,
+    max_width: f32,
+    to_top: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    region(ui, salt, rect, |ui| {
+        let mut area = ScrollArea::vertical()
+            .auto_shrink(false)
+            .scroll_source(ScrollSource::ALL);
+        if to_top {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
+            let margin = ((ui.available_width() - max_width) / 2.0).max(PAD);
+            let column = Rect::from_min_max(
+                ui.max_rect().min + vec2(margin, PAD),
+                ui.max_rect().max - vec2(margin, 0.0),
+            );
+            let used = ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                add_contents(ui);
+                ui.add_space(SECTION_GAP);
+            });
+            ui.advance_cursor_after_rect(used.response.rect);
+        });
+    });
 }
 
 /// Interaction for something drawn at an absolute `rect`. Unlike `Ui::allocate_rect`
@@ -82,19 +118,31 @@ pub fn badge(ui: &mut Ui, s: f32, swatch: Option<Color32>, icon: Option<Icon>, l
 // ---------------------------------------------------------------------------
 // Text helpers
 
-fn text(ui: &Ui, text: &str, font: FontId, color: Color32) -> Arc<Galley> {
+pub(crate) fn text(ui: &Ui, text: &str, font: FontId, color: Color32) -> Arc<Galley> {
     ui.painter().layout_no_wrap(text.to_owned(), font, color)
 }
 
 /// One line cut with "…" at `max_width`.
-fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+pub(crate) fn elided(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(max_width.max(0.0));
     ui.painter().layout_job(job)
 }
 
 /// One line that always fits `max_width`: the font shrinks to 70 % first, then the text is cut.
-fn fitted(ui: &Ui, label: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+pub(crate) fn fitted(
+    ui: &Ui,
+    label: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<Galley> {
     let galley = text(ui, label, font.clone(), color);
     if galley.size().x <= max_width {
         return galley;
@@ -109,7 +157,7 @@ fn paint_centered(painter: &Painter, center: Pos2, galley: Arc<Galley>) {
     painter.galley(center - galley.size() / 2.0, galley, Color32::PLACEHOLDER);
 }
 
-fn paint_left(painter: &Painter, left_center: Pos2, galley: Arc<Galley>) {
+pub(crate) fn paint_left(painter: &Painter, left_center: Pos2, galley: Arc<Galley>) {
     painter.galley(
         left_center - vec2(0.0, galley.size().y / 2.0),
         galley,
@@ -1139,12 +1187,30 @@ pub fn subtotal_line(ui: &Ui, rect: Rect, s: f32, count: usize, cents: i64) {
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecentsAction {
+    /// `Vaata kõiki`: open the table of all registrations.
+    SeeAll,
+    /// The rest of the header, in portrait: collapse the strip.
+    Collapse,
+}
+
 /// `Viimased registreerimised (37)   Vaata kõiki ›` and, in portrait, the
-/// collapse chevron. Returns true when it was tapped.
-pub fn recents_header(ui: &mut Ui, rect: Rect, count: usize, chevron: Option<Icon>) -> bool {
-    let response = tap_target(ui, rect, Sense::click());
-    label_info(&response, strings::SEE_ALL);
-    let painter = ui.painter();
+/// collapse chevron.
+pub fn recents_header(
+    ui: &mut Ui,
+    rect: Rect,
+    count: usize,
+    chevron: Option<Icon>,
+) -> Option<RecentsAction> {
+    let title = strings::recent_registrations(count);
+    let collapse = chevron.map(|_| {
+        let response = tap_target(ui, rect, Sense::click());
+        label_info(&response, &title);
+        response
+    });
+    let painter = ui.painter().clone();
+    let painter = &painter;
     let y = rect.center().y;
     let mut right = rect.right() - PAD;
     if let Some(icon) = chevron {
@@ -1167,13 +1233,34 @@ pub fn recents_header(ui: &mut Ui, rect: Rect, count: usize, chevron: Option<Ico
     );
     let title = elided(
         ui,
-        &strings::recent_registrations(count),
+        &title,
         semibold(theme::CAPTION_FONT),
         color::INK_700,
         see_all.left() - 12.0 - rect.left() - PAD,
     );
     paint_left(painter, pos2(rect.left() + PAD, y), title);
-    response.clicked()
+
+    // Registered after the header's own target, so it wins where they overlap.
+    let target = Rect::from_min_max(
+        pos2(see_all.left() - PAD, rect.top()),
+        pos2(right + GAP, rect.bottom()),
+    );
+    let response = tap_target(ui, target, Sense::click());
+    label_info(&response, strings::SEE_ALL);
+    if response.is_pointer_button_down_on() {
+        painter.rect_filled(
+            target.shrink(2.0),
+            RADIUS,
+            color::ACCENT.gamma_multiply(0.12),
+        );
+    }
+    if response.clicked() {
+        Some(RecentsAction::SeeAll)
+    } else {
+        collapse
+            .is_some_and(|response| response.clicked())
+            .then_some(RecentsAction::Collapse)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1272,8 @@ pub enum SyncState<'a> {
     Synced(&'a str),
     Syncing,
     Offline,
-    Error,
+    /// Red, with what is wrong in two or three words.
+    Error(&'a str),
 }
 
 /// The sync status chip for the header. `pending` is appended whenever above 0.
@@ -1193,7 +1281,7 @@ pub enum SyncState<'a> {
 pub fn sync_chip(ui: &mut Ui, state: SyncState<'_>, pending: usize, wrong_date: bool) -> Response {
     let (width, label) = sync_chip_size(ui, state, pending);
     let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOUCH_MIN), Sense::click());
-    paint_sync_chip(ui, rect, &response, state, &label, wrong_date);
+    paint_sync_chip(ui, rect, &response, state, &label, wrong_date, false);
     response
 }
 
@@ -1202,7 +1290,7 @@ fn sync_chip_size(ui: &Ui, state: SyncState<'_>, pending: usize) -> (f32, String
         SyncState::Synced(time) => time.to_owned(),
         SyncState::Syncing => strings::SYNC_RUNNING.to_owned(),
         SyncState::Offline => strings::SYNC_OFFLINE.to_owned(),
-        SyncState::Error => strings::SYNC_ERROR.to_owned(),
+        SyncState::Error(what) => what.to_owned(),
     };
     if pending > 0 {
         label = format!("{label} · {}", strings::pending_count(pending));
@@ -1220,8 +1308,16 @@ fn paint_sync_chip(
     state: SyncState<'_>,
     label: &str,
     wrong_date: bool,
+    backup_failed: bool,
 ) {
-    label_info(response, label);
+    if backup_failed {
+        label_info(
+            response,
+            &format!("{label} · {}", strings::CHIP_BACKUP_FAILED),
+        );
+    } else {
+        label_info(response, label);
+    }
     let rect = Rect::from_center_size(touch.center(), vec2(touch.width(), 36.0));
     let neutral = if wrong_date {
         color::WARN_INK
@@ -1241,7 +1337,7 @@ fn paint_sync_chip(
             },
             None,
         ),
-        SyncState::Error => (Icon::Warning, Color32::WHITE, Some(color::DANGER)),
+        SyncState::Error(_) => (Icon::Warning, Color32::WHITE, Some(color::DANGER)),
     };
     let painter = ui.painter();
     match fill {
@@ -1273,6 +1369,23 @@ fn paint_sync_chip(
         pos2(rect.left() + 12.0 + 18.0 + 6.0, rect.center().y),
         galley,
     );
+    if backup_failed {
+        // An amber "!" on the chip's corner, ringed so it also shows on the amber header.
+        let center = rect.right_top() + vec2(-4.0, 3.0);
+        let ring = if wrong_date {
+            color::WARN_INK
+        } else {
+            color::HEADER
+        };
+        painter.circle(center, 10.0, color::WARN, Stroke::new(2.0, ring));
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            "!",
+            semibold(theme::LABEL_FONT),
+            color::WARN_INK,
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1285,6 +1398,8 @@ pub struct Header<'a> {
     pub pending: usize,
     /// Show the info-pages button (only when pages exist).
     pub info: bool,
+    /// The journal file cannot be written: an amber mark on the sync chip.
+    pub backup_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1321,7 +1436,15 @@ pub fn header(ui: &mut Ui, rect: Rect, data: &Header<'_>) -> Option<HeaderAction
     let (width, label) = sync_chip_size(ui, data.sync, data.pending);
     let chip = Rect::from_min_max(pos2(right - width, rect.top()), pos2(right, rect.bottom()));
     let response = tap_target(ui, chip, Sense::click());
-    paint_sync_chip(ui, chip, &response, data.sync, &label, data.wrong_date);
+    paint_sync_chip(
+        ui,
+        chip,
+        &response,
+        data.sync,
+        &label,
+        data.wrong_date,
+        data.backup_failed,
+    );
     if response.clicked() {
         action = Some(HeaderAction::Sync);
     }
@@ -1447,9 +1570,11 @@ pub fn toast(ui: &mut Ui, area: Rect, message: &str, undo: bool, opacity: f32) -
         let painter = ui.painter();
         painter.rect_filled(rect, RADIUS_PANEL, color::HEADER);
         let y = rect.center().y;
+        // What can be taken back was done; anything else is a notice.
+        let icon = if undo { Icon::Check } else { Icon::Info };
         icons::paint(
             painter,
-            Icon::Check,
+            icon,
             pos2(rect.left() + PAD + 12.0, y),
             24.0,
             Color32::WHITE,

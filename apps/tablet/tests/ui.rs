@@ -371,7 +371,7 @@ fn typing_on_the_mock_searches_and_marks_matches() {
 // Rich text
 
 #[test]
-fn rich_text_renders_every_node_and_opens_links() {
+fn rich_text_renders_every_node_and_opens_no_links() {
     let _gpu = gpu();
     let doc = serde_json::json!({ "type": "doc", "content": [
         { "type": "paragraph", "content": [
@@ -391,13 +391,13 @@ fn rich_text_renders_every_node_and_opens_links() {
     h.event(mouse(on_link, true));
     h.event(mouse(on_link, false));
     h.step();
-    let opened = h.output().platform_output.commands.iter().any(|command| {
-        matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == "https://example.org/juhend")
-    });
-    assert!(
-        opened,
-        "tapping the link asks the system browser to open it"
-    );
+    let opened = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)));
+    assert!(!opened, "a link is text: the desk tablet opens no browser");
 
     // The fixture page from the protocol and the full sample: no panic, every glyph present.
     let fixture: serde_json::Value =
