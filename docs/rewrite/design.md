@@ -1,0 +1,193 @@
+# OR Start List rewrite — design
+
+Branch `rewrite`. Inputs: the brief in `docs/rewrite-brief/` and eight design reports in `docs/rewrite/research/`. This file records what was decided. Where a research report disagrees with this file or with `protocol.md`, this file and `protocol.md` win (section 8 lists the differences).
+
+## 1. What is being built
+
+| Part | Decision |
+|---|---|
+| Portal | Same framework (Next.js, Ant Design, PostgreSQL, Docker), same pages and look. New schema, real migrations, new device communication, a corrections page. |
+| Tablet app | New native Rust app. One exe, one process. All data in memory for the UI, all facts in a local SQLite log. |
+| Communication | Event-sourced upload plus a revision-numbered download, as two separate requests. Contract in `protocol.md`. |
+| Old code | `apps/desktop` (Tauri), `packages/shared`, `packages/eol-import` are removed on this branch. No data migration; the old database is archived. |
+
+The three requirements that shape everything:
+
+1. **The tablet works completely on its own.** Every save is committed locally before the screen says "saved". Nothing on the save path touches the network.
+2. **A missing or slow connection never makes the app hang.** The UI thread does no disk or network work at all.
+3. **Sync runs only while the app is running**, whenever the portal is reachable: each registration right after it is saved, or later, in order, when the connection returns.
+
+## 2. Repository layout
+
+```
+Cargo.toml                 workspace: crates/*, apps/tablet
+crates/or-core             pure rules and in-memory model. No disk, network, clock or threads.
+crates/or-store            SQLite: event log, mirrored tables, the store thread, journal file
+crates/or-sync             wire types, HTTP client, the sync thread
+crates/or-si               SportIdent station: codec and serial thread
+apps/tablet                the exe: window, screens, on-screen keyboard, strings
+apps/portal                Next.js portal
+protocol/fixtures          example messages, parsed by both Rust and portal tests
+docs/rewrite               this design, the protocol, the research reports
+```
+
+## 3. Tablet app
+
+Detail: `research/07-tablet-architecture.md` (threads, model, search, SQLite schema, startup) and `research/05-failure-modes.md` (what can go wrong).
+
+### 3.1 Threads
+
+| Thread | Owns | May block on |
+|---|---|---|
+| UI | the in-memory model, the open registration draft | nothing |
+| Store | the only read-write SQLite connection, the journal file | its command channel, disk |
+| Sync | the HTTP client, a read-only SQLite connection | the network, always with timeouts |
+| SI | the serial port | serial reads (100 ms timeout) |
+
+Threads talk through channels. No lock is shared with the UI thread.
+
+### 3.2 Saving a registration
+
+1. Staff tap Save. The core validates the draft, prices it once and returns the events to record.
+2. The UI sends them to the store thread and shows "saving".
+3. The store thread, in one SQLite transaction (`journal_mode=WAL`, `synchronous=FULL`): appends the events to the log, applies them to the local tables, commits.
+4. It appends the same events to `journal.jsonl` and flushes that file. This is a second copy in case the database file is damaged.
+5. Only now does it tell the UI "saved". The UI applies the same changes to its in-memory model and closes the panel.
+6. It wakes the sync thread, which uploads if the portal is reachable. If not, the events wait.
+
+If step 3 or 4 fails (disk full, for example) the panel stays open with a clear "NOT SAVED" message.
+
+### 3.3 Local files
+
+In `{local app data}/or-start-list/`:
+
+| File | Purpose |
+|---|---|
+| `app.lock` | Held while the app runs. A second copy of the app exits. |
+| `tablet.sqlite` (+ `-wal`, `-shm`) | Event log, settings, sync cursors, mirrored portal data |
+| `journal.jsonl` | One line per local event, append-only. On start, events found here but missing from the database are put back. |
+| `backup/` | A copy of the database taken before each schema upgrade |
+| `log/app.log` | Diagnostics, size-limited |
+
+- The event log is append-only: triggers reject `UPDATE` and `DELETE`. `seq` is assigned as highest + 1 inside the save transaction, so it has no gaps and is never reused.
+- Every other table can be dropped and rebuilt: from the log, or by downloading again.
+- If the database fails its integrity check at start, it is moved aside and rebuilt from the journal; the tablet then uploads everything again under a new stream and the portal recognises what it already has.
+- The device token is kept in the database's settings table. `shortcut:` not in Windows Credential Manager; move it there if tablets start being shared or backed up off-device.
+
+### 3.4 Search and lists
+
+- All competitors (about 50,000) are held in memory. A search is a linear scan over pre-folded text: about 1 ms on a desktop CPU, so it runs on every keystroke with no debounce.
+- The default list is precomputed. Clearing the search shows it on the next frame. This was the worst complaint about the old app.
+- Text folding makes `oun` and `õun` both find Õunapuu. Sorting follows the Estonian alphabet (`… r s š z ž t u v w õ ä ö ü x y`).
+
+### 3.5 Business rules
+
+The rules are specified in `research/07-tablet-architecture.md` section 2 (eligibility E1–E6, pricing P1–P9, lists G1–G5, search S1–S5, quick jump J1–J5, map preference M1–M2, totals T1–T2, validation V1–V4) with 37 test vectors. They are implemented once, in `or-core`. The portal does not compute prices.
+
+Decisions on the points that report left open:
+
+- All the behaviour changes it lists (E4, P3, P5, S2, S4b, J5, T1) are adopted. Section 9 explains them for the owner.
+- **M2:** a course from a map preference is preselected and locked, as today. The competition group stays editable.
+- **V2 (wrong date):** handled in the UI as the UX report proposes: the app opens today's event by itself, asks once when staff pick an event that is not today, and then keeps the header amber. It does not ask at every save.
+- A cancelled registration keeps its local row with a `cancelled` mark (it is not deleted), so a stale download cannot bring it back.
+
+### 3.6 Screens
+
+Specified in `research/06-ux.md`: layouts for both orientations, a docked registration panel instead of pop-ups, the in-app keyboard, colours, sizes and the Estonian string table.
+
+### 3.7 Keyboard
+
+The app draws its own on-screen keyboard (Estonian letters, digits). It is the default because no custom-drawn app meets the conditions Windows uses to show its touch keyboard automatically (`research/03-windows-platform.md`). The Windows keyboard is an optional setting. Windows should be set to never show its keyboard automatically, so the two never stack.
+
+## 4. Portal
+
+Detail: `research/08-portal.md`. In short:
+
+- One schema definition (`lib/db/schema.ts`), SQL migrations generated from it and **applied automatically at start-up**. No manual migration steps, ever.
+- Money in integer cents. Soft deletes. Every table that tablets download has a `rev` column filled by a database trigger from one sequence.
+- Device events are stored as received (append-only) and applied to ordinary tables (`registrations`, `competitor_corrections`, …) that the existing pages read.
+- Devices pair with a one-time code and then use a long random token, stored hashed.
+- New page: **Corrections**, listing what staff changed at the desk that the official register does not yet reflect.
+- Info pages are stored as a validated Tiptap JSON document, not HTML.
+- Removed: nine old sync endpoints, the rental-SI page, the unused per-event tables, the CORS-for-everyone middleware, the default `admin123` password.
+
+## 5. Communication
+
+`protocol.md` is the contract. `protocol/fixtures/*.json` are its examples and its tests.
+
+## 6. Distribution
+
+One unsigned exe. First install by hand (USB stick or "Run anyway"). After that the app can update itself from the portal, checking a signature against a key built into the app (`research/03-windows-platform.md`, part B). Smart App Control must be Off on the tablet. Self-update is **not built yet**.
+
+## 7. Not in this version
+
+| Left out | Why / when to add |
+|---|---|
+| More than one tablet per event | Owner decision. The protocol tolerates it (last arrival wins) but nothing is designed for it. |
+| Rental SI cards | Owner decision: not in use. |
+| Android build | No plan yet. The core crates are platform-neutral. |
+| Self-update | Designed, not built. |
+| "Export unsynced data to a file" | For a tablet that can never get online again. The journal file already holds the data; an import page in the portal is the missing half. |
+| Placeholder event when the tablet has never received today's event | Needs an owner decision (section 10). |
+| Push from portal to tablet (WebSocket) | The tablet asks every 30 seconds; enough for this use. |
+
+## 8. Where this differs from the research reports
+
+| Report | Superseded by |
+|---|---|
+| 04: one `feed` table written by `feedPut()` | Per-table `rev` column filled by a trigger (report 08). Cannot be forgotten in a route handler. |
+| 04: `stream_base` arithmetic after a fork | After `stream_forked` the tablet uploads its whole log under a new stream; the portal de-duplicates by event id. |
+| 04: payload version `v`, RFC 3339 timestamps, method `group`, type `group.member_added`, token in Credential Manager | No `v`; millisecond integers; method `other`; `group.memberAdded`; token in the settings table. |
+| 05: journal lines with CRC, `prevSeq` chain, daily backups, automatic CSV export, placeholder event | Journal lines are plain JSON (a torn line fails to parse and is dropped); `seq` is gapless by construction; the rest is not built. |
+| 07: workspace under `apps/tablet/`; one `exchange` call; registrations deleted on cancel | Workspace at the repo root; separate `push`, `pull`, `pair`; cancelled rows are kept and marked. |
+| 08: endpoints `api/device/pair`, `api/sync/push`, `api/sync/pull`; idempotency by event id only; applying only if the tablet clock is newer; correction field `birth_date` | `/api/sync/v1/{pair,events,changes}`; per-stream `seq` plus event id (`protocol.md` 4.3); events apply in arrival order, the tablet clock is never compared; field `birth`. |
+| 02: stay on Tauri | See section 11. |
+
+## 9. Behaviour changes for the owner to confirm
+
+Each is a deliberate difference from the old app. Each is a few lines to flip.
+
+1. **Search matches the start of any word**, not only the start of the whole field. `liis` finds "Mari-Liis".
+2. **Search finds names beginning with Õ Ä Ö Ü Š Ž.** In the old app it could not (a bug).
+3. **Who pays is the group with the lowest price.** The old app charged the lowest price but could name a different group as payer when a person was in several.
+4. **Editing a registration does not use up a second compensation.** The old count included the event being edited.
+5. **A person with no birth year gets the open (no age limit) groups first**, not the youngest class.
+6. **Reopening a registered person keeps their competition group.** The old app reset it to the first eligible one.
+7. **Names starting with É and similar are reachable from the letter bar**, under E.
+8. **The recent list puts the most recently changed registration first.**
+9. **A map-preference course is locked (as before), but the competition group can still be changed.**
+10. **The wrong-date warning is asked once, when the event is picked**, and then shown as an amber header, instead of at every save.
+11. **Desk corrections to gender and birth date override the official register** on the tablet and in the portal until the register agrees or an admin dismisses the correction.
+
+## 10. Open questions for the owner
+
+1. **If the tablet has never received today's event** (created in the portal after the tablet's last sync), staff cannot register anyone for it. Should the app offer an "unplanned event" for that day, which an admin later attaches to the real one?
+2. **Should a map-preference course stay locked?** The UX report suggests preselecting it but letting staff change it.
+3. **Does the portal run on HTTPS?** The tablet accepts plain HTTP but warns, because the device token would travel unencrypted.
+
+## 11. UI toolkit
+
+**egui / eframe 0.38.1**, version pinned. Detail: `research/01-rust-gui.md`.
+
+- It is the only mature Rust toolkit that hands the app every finger's touch (id, phase, position). The in-app keyboard needs that for two-thumb typing. In a head-to-head test, overlapping taps typed "õšab" correctly on egui and "õšaa" on Slint.
+- It has a virtualised list, touch scrolling with inertia, and an official headless test harness that renders screenshots on Linux, so screens can be checked without the tablet.
+- Single exe, MIT/Apache licence.
+- Cost: plain default look (the theme is written from scratch) and a breaking release every couple of months (hence the pin).
+
+**The case for staying on Tauri** (`research/02-challenger.md`) is real: the old app's slowness came from how it used Tauri, not from Tauri. It was not chosen because a native single-process app removes a whole class of problems the owner has lived with for a year (the browser runtime updating itself, multi-process input routing, the page freezing while Rust works), and because with all data in memory and no IPC the UI code becomes simpler. Both routes end at an in-app keyboard. The Rust core, storage and sync crates do not depend on this choice; only `apps/tablet` does.
+
+No toolkit, native or web, makes the Windows touch keyboard reliable. That is why the in-app keyboard is the default.
+
+## 12. To check on the real tablet
+
+Nothing in this rewrite has run on the tablet. Before the first event:
+
+1. The app starts; the list appears within a second or two with the full directory loaded.
+2. Typing on the in-app keyboard with two thumbs: no missed or doubled letters.
+3. Search and clearing the search feel instant.
+4. Save 20 registrations with Wi-Fi off. Turn Wi-Fi on: all 20 appear in the portal, once each.
+5. Pull the power during a busy minute of saving. After restart every registration that showed "saved" is there.
+6. Time a save: it should feel instant (the disk flush on this tablet's storage is unmeasured).
+7. Rotate the tablet with the registration panel open, and with the keyboard open.
+8. Windows settings: touch keyboard "Never", Smart App Control Off, a Defender exclusion for the app folder, no pending Windows Update on event day.
+9. Plug in the SI station and read a card.

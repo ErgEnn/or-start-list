@@ -1,0 +1,54 @@
+{
+  "streamId": "0193e5a2-0c1d-7e2f-8a3b-4c5d6e7f8091",
+  "headSeq": 46,
+  "sentAtMs": 1797664445000,
+  "app": { "version": "2.0.0", "os": "windows" },
+  "pending": 5,
+  "lastError": null,
+  "events": [
+    {
+      "id": "01940a6e-7c1b-7d3a-9f42-5b1c0e9a2d11",
+      "seq": 42,
+      "atMs": 1797664443120,
+      "type": "competitor.added",
+      "payload": { "competitorId": "99001", "birthYear": 2012, "gender": "female", "reserved": true }
+    },
+    {
+      "id": "01940a6e-7c1c-7a10-b1c2-0d9e8f7a6b5c",
+      "seq": 43,
+      "atMs": 1797664443120,
+      "type": "competitor.corrected",
+      "payload": { "competitorId": "10452", "gender": null, "birth": "1987" }
+    },
+    {
+      "id": "01940a6e-7c1d-7b22-8c3d-1e0f9a8b7c6d",
+      "seq": 44,
+      "atMs": 1797664443120,
+      "type": "group.memberAdded",
+      "payload": { "paymentGroupId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e", "competitorId": "10452" }
+    },
+    {
+      "id": "01940a6e-7c1e-7c33-9d4e-2f1a0b9c8d7e",
+      "seq": 45,
+      "atMs": 1797664443120,
+      "type": "registration.saved",
+      "payload": {
+        "eventId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "competitorId": "10452",
+        "courseId": null,
+        "competitionGroupId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+        "priceCents": 1200,
+        "paidCents": 650,
+        "paymentMethod": "other",
+        "payingGroupId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e"
+      }
+    },
+    {
+      "id": "01940a6e-7c1f-7d44-ae5f-3a2b1c0d9e8f",
+      "seq": 46,
+      "atMs": 1797664444000,
+      "type": "registration.cancelled",
+      "payload": { "eventId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "competitorId": "99001" }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "epoch": "b7c1d2e3-0000-4000-8000-1a2b3c4d5e6f",
+  "next": 88192,
+  "more": true,
+  "remaining": 41233,
+  "rows": [
+    { "c": "competitor", "rev": 88190, "del": false,
+      "body": { "id": "10452", "firstName": "Mari", "lastName": "Tamm", "gender": "female", "birth": "1987-04-12",
+                "club": "OK Ilves", "siCards": ["8123456", "2054321"], "provisional": false } },
+    { "c": "competitor", "rev": 88191, "del": false,
+      "body": { "id": "99001", "firstName": "", "lastName": "", "gender": null, "birth": null,
+                "club": "", "siCards": [], "provisional": true } },
+    { "c": "competitor", "rev": 88192, "del": true,
+      "body": { "id": "99120", "firstName": "Jüri", "lastName": "Õunapuu", "gender": "male", "birth": "1970-01-31",
+                "club": "", "siCards": [], "provisional": false } }
+  ]
+}

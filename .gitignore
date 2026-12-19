@@ -12,3 +12,6 @@ apps/desktop/src-tauri/.cargo/
 apps/desktop/src-tauri/*.db
 
 .claude/settings.local.json
+
+# Rust build output
+/target/
