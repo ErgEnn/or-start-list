@@ -1,7 +1,6 @@
 "use client";
 
-import { EyeInvisibleOutlined, EyeOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Input, Space, Statistic, Table } from "antd";
+import { Alert, Button, Card, Input, Popconfirm, Space, Statistic, Table, Tag, message } from "antd";
 import Paragraph from "antd/es/typography/Paragraph";
 import Text from "antd/es/typography/Text";
 import Title from "antd/es/typography/Title";
@@ -10,76 +9,91 @@ import { useT } from "@/lib/i18n-client";
 
 type DeviceRow = {
   id: string;
-  apiKey: string | null;
-  status: string;
-  heartbeatStatus: string;
-  lastError: string | null;
+  name: string;
+  status: "pending" | "active" | "revoked";
+  pairingExpiresAt: string | null;
+  pairedAt: string | null;
   lastSeenAt: string | null;
+  appVersion: string | null;
+  platform: string | null;
+  pendingCount: number | null;
+  lastError: string | null;
 };
 
-type ProvisionResponse = {
-  ok: boolean;
-  deviceName: string;
-  apiKey: string;
-};
+type IssuedCode = { deviceName: string; pairingCode: string; pairingExpiresAt: string };
 
-function maskApiKey(apiKey: string) {
-  return apiKey.replace(/./g, "*");
+const STATUS_COLOR = { pending: "gold", active: "green", revoked: "red" } as const;
+
+// shown as K7QM-2XPD; the tablet sends it without the dash
+function formatCode(code: string) {
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
 export default function DevicesPage() {
   const t = useT();
-
-  function formatDateTime(value: string | null) {
-    if (!value) {
-      return t("devices.never");
-    }
-    return new Date(value).toISOString();
-  }
+  const [messageApi, contextHolder] = message.useMessage();
   const [rows, setRows] = useState<DeviceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [deviceName, setDeviceName] = useState("");
-  const [provisioned, setProvisioned] = useState<ProvisionResponse | null>(null);
-  const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
+  const [issued, setIssued] = useState<IssuedCode | null>(null);
+
+  function formatDateTime(value: string | null) {
+    return value ? new Date(value).toLocaleString() : t("devices.never");
+  }
 
   async function loadDevices() {
     setLoading(true);
     const response = await fetch("/api/admin/devices", { cache: "no-store" });
-    const payload = (await response.json()) as { devices: DeviceRow[] };
-    setRows(payload.devices);
+    if (response.ok) {
+      setRows(((await response.json()) as { devices: DeviceRow[] }).devices);
+    } else {
+      messageApi.error(t("devices.requestFailed"));
+    }
     setLoading(false);
   }
 
   async function registerDevice() {
-    const nextDeviceName = deviceName.trim();
-    if (!nextDeviceName) {
+    const name = deviceName.trim();
+    if (!name) {
       return;
     }
 
     setSubmitting(true);
-    const response = await fetch("/api/admin/devices/provision", {
+    const response = await fetch("/api/admin/devices", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ deviceName: nextDeviceName }),
+      body: JSON.stringify({ name }),
     });
+    setSubmitting(false);
     if (!response.ok) {
-      setSubmitting(false);
+      messageApi.error(t(response.status === 409 ? "devices.nameTaken" : "devices.requestFailed"));
       return;
     }
 
-    const payload = (await response.json()) as ProvisionResponse;
-    setProvisioned(payload);
+    const created = (await response.json()) as { device: { name: string }; pairingCode: string; pairingExpiresAt: string };
+    setIssued({ deviceName: created.device.name, pairingCode: created.pairingCode, pairingExpiresAt: created.pairingExpiresAt });
     setDeviceName("");
     await loadDevices();
-    setSubmitting(false);
   }
 
-  async function copyKey() {
-    if (!provisioned?.apiKey) {
+  async function issueCode(row: DeviceRow) {
+    const response = await fetch(`/api/admin/devices/${row.id}/pairing-code`, { method: "POST" });
+    if (!response.ok) {
+      messageApi.error(t("devices.requestFailed"));
       return;
     }
-    await navigator.clipboard.writeText(provisioned.apiKey);
+    const code = (await response.json()) as { pairingCode: string; pairingExpiresAt: string };
+    setIssued({ deviceName: row.name, ...code });
+    await loadDevices();
+  }
+
+  async function revoke(row: DeviceRow) {
+    const response = await fetch(`/api/admin/devices/${row.id}/revoke`, { method: "POST" });
+    if (!response.ok) {
+      messageApi.error(t("devices.requestFailed"));
+    }
+    await loadDevices();
   }
 
   useEffect(() => {
@@ -88,6 +102,7 @@ export default function DevicesPage() {
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
+      {contextHolder}
       <Card>
         <Space direction="vertical" style={{ width: "100%" }}>
           <Title level={3} style={{ margin: 0 }}>
@@ -98,7 +113,9 @@ export default function DevicesPage() {
             <Input
               value={deviceName}
               onChange={(event) => setDeviceName(event.target.value)}
+              onPressEnter={registerDevice}
               placeholder={t("devices.deviceName")}
+              maxLength={100}
               style={{ width: 260 }}
             />
             <Button type="primary" loading={submitting} onClick={registerDevice}>
@@ -110,21 +127,23 @@ export default function DevicesPage() {
         </Space>
       </Card>
 
-      {provisioned ? (
+      {issued ? (
         <Alert
           type="success"
           showIcon
-          message={t("devices.keyTitle")}
+          closable
+          onClose={() => setIssued(null)}
+          message={`${t("devices.codeTitle")}: ${issued.deviceName}`}
           description={
             <Space direction="vertical">
-              <Text>
-                {t("devices.deviceName")}: <Text code>{provisioned.deviceName}</Text>
+              <Text code style={{ fontSize: 28 }}>
+                {formatCode(issued.pairingCode)}
               </Text>
-              <Text>
-                {t("devices.apiKey")}: <Text code>{provisioned.apiKey}</Text>
+              <Text type="secondary">
+                {t("devices.codeHint")} ({formatDateTime(issued.pairingExpiresAt)})
               </Text>
-              <Button size="small" onClick={copyKey}>
-                {t("devices.copyKey")}
+              <Button size="small" onClick={() => navigator.clipboard.writeText(formatCode(issued.pairingCode))}>
+                {t("devices.copyCode")}
               </Button>
             </Space>
           }
@@ -139,53 +158,59 @@ export default function DevicesPage() {
           pagination={{ pageSize: 25 }}
           locale={{ emptyText: t("devices.empty") }}
           columns={[
-            { title: t("devices.deviceName"), dataIndex: "id", key: "id", width: 220 },
+            { title: t("devices.deviceName"), dataIndex: "name", key: "name", width: 220 },
             {
-              title: t("devices.apiKey"),
-              dataIndex: "apiKey",
-              key: "apiKey",
+              title: t("devices.status"),
+              key: "status",
               width: 220,
-              render: (value: string | null, row: DeviceRow) => {
-                if (!value) {
-                  return <Text type="secondary">{t("devices.apiKeyUnavailable")}</Text>;
-                }
-
-                const revealed = revealedKeys[row.id] ?? false;
-
-                return (
-                  <Space size="small">
-                    <Text code>{revealed ? value : maskApiKey(value)}</Text>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={revealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                      onClick={() =>
-                        setRevealedKeys((current) => ({
-                          ...current,
-                          [row.id]: !revealed,
-                        }))
-                      }
-                    >
-                      {revealed ? t("devices.hideKey") : t("devices.showKey")}
-                    </Button>
-                  </Space>
-                );
-              },
+              render: (_, row) => (
+                <Space direction="vertical" size={0}>
+                  <Tag color={STATUS_COLOR[row.status]}>{t(`devices.status.${row.status}`)}</Tag>
+                  {row.pairingExpiresAt && new Date(row.pairingExpiresAt) > new Date() ? (
+                    <Text type="secondary">{t("devices.codeWaiting")}</Text>
+                  ) : null}
+                </Space>
+              ),
             },
-            { title: t("devices.status"), dataIndex: "status", key: "status", width: 120 },
-            { title: t("devices.health"), dataIndex: "heartbeatStatus", key: "heartbeatStatus", width: 180 },
+            {
+              title: t("devices.appVersion"),
+              key: "appVersion",
+              width: 160,
+              render: (_, row) => [row.appVersion, row.platform].filter(Boolean).join(" / ") || "-",
+            },
+            { title: t("devices.pending"), dataIndex: "pendingCount", key: "pendingCount", width: 110 },
             {
               title: t("devices.lastError"),
               dataIndex: "lastError",
               key: "lastError",
-              render: (value: string | null) => value ? <Text type="danger">{value}</Text> : <Text type="secondary">{t("devices.noError")}</Text>,
+              render: (value: string | null) =>
+                value ? <Text type="danger">{value}</Text> : <Text type="secondary">{t("devices.noError")}</Text>,
             },
             {
-              title: t("devices.lastHealthCheck"),
+              title: t("devices.lastSeen"),
               dataIndex: "lastSeenAt",
               key: "lastSeenAt",
-              width: 220,
+              width: 200,
               render: (value: string | null) => formatDateTime(value),
+            },
+            {
+              title: t("devices.actions"),
+              key: "actions",
+              width: 260,
+              render: (_, row) => (
+                <Space>
+                  <Button size="small" onClick={() => issueCode(row)}>
+                    {t("devices.newCode")}
+                  </Button>
+                  {row.status === "revoked" ? null : (
+                    <Popconfirm title={t("devices.revokeConfirm")} onConfirm={() => revoke(row)}>
+                      <Button size="small" danger>
+                        {t("devices.revoke")}
+                      </Button>
+                    </Popconfirm>
+                  )}
+                </Space>
+              ),
             },
           ]}
         />

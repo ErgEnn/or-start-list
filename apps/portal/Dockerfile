@@ -7,8 +7,6 @@ FROM base AS deps
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/portal/package.json apps/portal/package.json
-COPY packages/shared/package.json packages/shared/package.json
-COPY packages/eol-import/package.json packages/eol-import/package.json
 RUN pnpm install --frozen-lockfile
 
 FROM deps AS builder
@@ -24,6 +22,9 @@ ENV HOSTNAME=0.0.0.0
 
 COPY --from=builder /app/apps/portal/.next/standalone ./
 COPY --from=builder /app/apps/portal/.next/static ./apps/portal/.next/static
+# The SQL migrations are read from disk at start-up; Next's standalone output does not include them.
+COPY --from=builder /app/apps/portal/drizzle ./apps/portal/drizzle
+ENV MIGRATIONS_DIR=/app/apps/portal/drizzle
 
 EXPOSE 3000
 

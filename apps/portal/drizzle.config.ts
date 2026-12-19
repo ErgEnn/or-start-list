@@ -1,14 +1,10 @@
 import { defineConfig } from "drizzle-kit";
 
-const connectionString = "postgresql://or_user:or_password@localhost:5432/or_start_list";
-
 export default defineConfig({
   schema: "./lib/db/schema.ts",
-  out: "./db/drizzle",
+  out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
-    url: connectionString,
+    url: process.env.DATABASE_URL ?? "postgresql://or_user:or_password@localhost:5432/or_start_list",
   },
-  strict: true,
-  verbose: true,
 });

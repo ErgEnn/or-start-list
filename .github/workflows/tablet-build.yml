@@ -1,0 +1,133 @@
+name: Tablet App Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "tablet-v*"
+      - "v*"
+    paths:
+      - "apps/tablet/**"
+      - "crates/**"
+      - "protocol/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/tablet-build.yml"
+  pull_request:
+    paths:
+      - "apps/tablet/**"
+      - "crates/**"
+      - "protocol/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/tablet-build.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  release-meta:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      name: ${{ steps.meta.outputs.name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: Cargo.toml
+
+      - name: Compute release metadata
+        id: meta
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          short_sha="${{ github.sha }}"
+          short_sha="${short_sha:0:7}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "name=Tablet ${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "tag=tablet-build-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            echo "name=Tablet Build #${{ github.run_number }} ($short_sha)" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=tablet-v${version}-${short_sha}" >> "$GITHUB_OUTPUT"
+            echo "name=Tablet v${version} ($short_sha)" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # The UI tests render off-screen through Vulkan; lavapipe is a CPU implementation.
+      - name: Install software Vulkan
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libudev-dev
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build tablet app
+        run: cargo build --release --locked -p or-tablet
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-builds
+          path: target/release/or-tablet.exe
+
+  publish-release:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    needs: [release-meta, test, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-builds
+          path: windows
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.release-meta.outputs.tag }}
+          name: ${{ needs.release-meta.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ needs.release-meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          append_body: false
+          make_latest: ${{ github.ref_type == 'tag' }}
+          files: |
+            windows/**/*.exe

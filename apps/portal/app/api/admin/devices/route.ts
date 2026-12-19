@@ -1,77 +1,21 @@
-import { asc, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
 import { db } from "@/lib/db";
-import { auditLog, devices } from "@/lib/db/schema";
+import { createDevice, listDevices } from "@/lib/devices";
+import { adminRoute } from "@/lib/session";
 
-function extractDeviceName(payload: unknown) {
-  if (!payload || typeof payload !== "object") {
-    return null;
-  }
-  const value = (payload as { deviceName?: unknown; deviceId?: unknown }).deviceName
-    ?? (payload as { deviceName?: unknown; deviceId?: unknown }).deviceId;
-  return typeof value === "string" && value.trim() ? value : null;
-}
+export const GET = adminRoute(async () => NextResponse.json({ devices: await listDevices(db) }));
 
-function extractApiKey(payload: unknown) {
-  if (!payload || typeof payload !== "object") {
-    return null;
-  }
-  const value = (payload as { apiKey?: unknown }).apiKey;
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
-function extractLastError(payload: unknown) {
-  if (!payload || typeof payload !== "object") {
-    return null;
-  }
-  const value = (payload as { lastError?: unknown }).lastError;
-  return typeof value === "string" && value.trim() ? value : null;
-}
-
-export async function GET() {
-  const session = await auth();
-  const adminId = session?.user?.id;
-  if (!adminId) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = adminRoute(async (request, { adminId }) => {
+  const body = (await request.json().catch(() => null)) as { name?: unknown } | null;
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 100) {
+    return NextResponse.json({ error: "name is required" }, { status: 400 });
   }
 
-  const provisionLogs = await db
-    .select({ payload: auditLog.payload })
-    .from(auditLog)
-    .where(eq(auditLog.action, "device_provisioned"))
-    .orderBy(desc(auditLog.createdAt));
-
-  const latestApiKeys = new Map<string, string | null>();
-  for (const item of provisionLogs) {
-    const deviceName = extractDeviceName(item.payload);
-    if (!deviceName || latestApiKeys.has(deviceName)) {
-      continue;
-    }
-    latestApiKeys.set(deviceName, extractApiKey(item.payload));
+  const created = await createDevice(db, name, adminId);
+  if (!created) {
+    return NextResponse.json({ error: "A device with this name already exists" }, { status: 409 });
   }
-
-  const rows = await db
-    .select({
-      id: devices.id,
-      apiKey: devices.apiKeyHash,
-      status: devices.status,
-      heartbeatStatus: devices.heartbeatStatus,
-      heartbeatMeta: devices.heartbeatMeta,
-      lastSeenAt: devices.lastSeenAt,
-    })
-    .from(devices)
-    .where(eq(devices.assignedUserId, adminId))
-    .orderBy(asc(devices.id));
-
-  return NextResponse.json({
-    devices: rows.map((row) => ({
-      id: row.id,
-      apiKey: latestApiKeys.get(row.id) ?? null,
-      status: row.status,
-      heartbeatStatus: row.heartbeatStatus,
-      lastError: extractLastError(row.heartbeatMeta),
-      lastSeenAt: row.lastSeenAt,
-    })),
-  }, { status: 200 });
-}
+  // the only time the pairing code leaves the server
+  return NextResponse.json(created, { status: 201 });
+});

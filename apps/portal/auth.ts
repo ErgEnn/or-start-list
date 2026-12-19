@@ -3,7 +3,6 @@ import Credentials from "next-auth/providers/credentials";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { adminUsers } from "@/lib/db/schema";
-import { ensureDefaultAdminUser } from "@/lib/admin-user";
 import { verifyPassword } from "@/lib/password";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
@@ -14,8 +13,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         password: { label: "password", type: "password" },
       },
       authorize: async (credentials) => {
-        await ensureDefaultAdminUser();
-
         const username = String(credentials?.username ?? "").trim();
         const password = String(credentials?.password ?? "");
         if (!username || !password) {

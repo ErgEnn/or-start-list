@@ -6,16 +6,6 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "resolveJsonModule": true,
-    "baseUrl": ".",
-    "paths": {
-      "@or/shared": [
-        "packages/shared/src/index.ts"
-      ],
-      "@or/eol-import": [
-        "packages/eol-import/src/index.ts"
-      ]
-    }
+    "resolveJsonModule": true
   }
 }
-
