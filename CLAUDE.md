@@ -43,6 +43,9 @@ pnpm --filter @or/portal db:generate    # generate a migration after editing lib
 
 # Real tablet sync client against the real portal handlers
 cd apps/portal && OR_E2E=1 pnpm test e2e
+
+# The app's own screens against a running portal (see the file's header)
+OR_E2E_URL=… OR_E2E_PAIRING_CODE=… cargo test -p or-tablet --test portal_e2e -- --ignored
 ```
 
 ## Architecture
@@ -85,4 +88,4 @@ Schema in `apps/portal/lib/db/schema.ts`; SQL migrations in `apps/portal/drizzle
 
 ### Tablet
 - Settings (portal URL, device token, text scale, selected event) live in the local SQLite database
-- Data directory: `{local app data}/or-start-list/` (`tablet.sqlite`, `journal.jsonl`, `backup/`, `app.lock`)
+- Data directory: `{local app data}/or-start-list/` (`tablet.sqlite`, `journal.jsonl`, `backup/`, `log/app.log`, `app.lock`)

@@ -217,7 +217,7 @@ No toolkit, native or web, makes the Windows touch keyboard reliable. That is wh
 
 ## 12. To check on the real tablet
 
-Nothing in this rewrite has run on the tablet. Before the first event:
+Nothing in this rewrite has run on the tablet (section 13 lists what was checked elsewhere). Before the first event:
 
 1. The app starts; the list appears within a second or two with the full directory loaded.
 2. Typing on the in-app keyboard with two thumbs: no missed or doubled letters.
@@ -228,3 +228,22 @@ Nothing in this rewrite has run on the tablet. Before the first event:
 7. Rotate the tablet with the registration panel open, and with the keyboard open.
 8. Windows settings: touch keyboard "Never", Smart App Control Off, a Defender exclusion for the app folder, no pending Windows Update on event day.
 9. Plug in the SI station and read a card.
+10. Run `or-tablet.exe --bench`; it writes `bench.txt` into the data directory. Search should take a few milliseconds and a save to disk well under 50 ms.
+11. Pair with the portal on the event's real network; check the first download finishes and the time it takes.
+
+## 13. What has been checked, and how
+
+Screenshots of the result are in `docs/rewrite/screens/`.
+
+| What | How |
+|---|---|
+| Rules, local storage, sync client, SI codec, every tablet screen | `cargo test --workspace` (the screens are driven by simulated touches on a real store, off-screen); `cargo clippy` clean |
+| Portal | `pnpm test` on the in-process PostgreSQL and on a real PostgreSQL 16; type-check clean |
+| Portal container image | Built. Started on an empty PostgreSQL 16 (migrations and first admin by itself) and on a database with the old version's schema (old tables set aside, old admin signs in) |
+| Portal pages | All 18 opened in a headless Chrome with seeded data: no errors, no failed requests. The voucher actions were clicked and checked in the database |
+| Tablet sync client ↔ portal | The Rust client against the portal's own request handlers (`OR_E2E=1 pnpm test e2e`), and against the running container image |
+| Whole system | `apps/tablet/tests/portal_e2e.rs`: the app's own screens type the address and code, pair with the running portal, download, open a person who holds a voucher, save, upload. The portal then showed that registration with the voucher attached |
+| Windows build | Cross-compiled with the GNU toolchain; `--bench` ran under Wine and created the data directory, database, journal and lock file |
+| The real program | The Linux release build started in a headless display: first-run screen, log file, a second instance refused |
+
+Not checked anywhere: the app on Windows with its screens (only `--bench` under Wine), the MSVC build and the GitHub Actions workflow (never run), a SportIdent station, the register import against real downloads, touch on real hardware.
