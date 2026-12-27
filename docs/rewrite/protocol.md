@@ -159,7 +159,7 @@ Everything the portal owns or derives reaches the tablet as rows. Every row has 
 | `c` | Key | Body fields |
 |---|---|---|
 | `event` | `id` | `id`, `name`, `date` |
-| `course` | `id` | `id`, `eventId`, `name`, `lengthM`, `points`, `sortOrder` |
+| `course` | `id` | `id`, `eventId`, `name`, `lengthM`, `sortOrder` |
 | `competitionGroup` | `id` | `id`, `name`, `gender`, `minBirthYear`, `maxBirthYear`, `priceCents` |
 | `paymentGroup` | `id` | `id`, `name`, `color` (`"#RRGGBB"` or `null`), `priceOverrideCents`, `sortOrder`, `autoFromRegistrations`, `usesVouchers` |
 | `groupMember` | `paymentGroupId` + `competitorId` | `paymentGroupId`, `competitorId`, `priceOverrideCents` |

@@ -105,13 +105,13 @@ export async function restoreEvent(db: Db, id: string, adminId: string) {
 
 export function listCourses(db: Db, eventId: string) {
   return db
-    .select({ id: courses.id, name: courses.name, lengthM: courses.lengthM, points: courses.points })
+    .select({ id: courses.id, name: courses.name, lengthM: courses.lengthM })
     .from(courses)
     .where(and(eq(courses.eventId, eventId), isNull(courses.deletedAt)))
     .orderBy(asc(courses.sortOrder), asc(courses.name));
 }
 
-export type CourseInput = { id: string | null; name: string; lengthM: number | null; points: number | null };
+export type CourseInput = { id: string | null; name: string; lengthM: number | null };
 
 /**
  * Makes `items` the event's courses, in that order. A course that is left out is soft-deleted.

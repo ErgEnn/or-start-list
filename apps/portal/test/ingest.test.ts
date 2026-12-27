@@ -449,7 +449,7 @@ it("gives every row an event addresses a new rev, even when the event changes no
     const all = [found.registration, ...found.corrections, found.member, found.reservedCode];
     return {
       revs: all.map((row) => row.rev),
-      data: all.map(({ rev: _rev, updatedAt: _updatedAt, ...row }) => ({ ...row, lastDeviceEventPosition: 0, deviceEventPosition: 0 })),
+      data: all.map(({ rev: _rev, updatedAt: _updatedAt, ...row }) => ({ ...row, lastDeviceEventPosition: 0 })),
     };
   };
 

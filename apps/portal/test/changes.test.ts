@@ -99,7 +99,7 @@ it("sends every collection of the core lane with the protocol's fields", async (
   expect(response).toMatchObject({ more: false, remaining: 0, next: response.rows.at(-1)!.rev });
   expect(bodies(response.rows)).toEqual({
     event: { del: false, id: event.id, name: "Neljapäevak 51", date: "2026-12-19" },
-    course: { del: false, id: course.id, eventId: event.id, name: "Lühike", lengthM: 2400, points: null, sortOrder: 1 },
+    course: { del: false, id: course.id, eventId: event.id, name: "Lühike", lengthM: 2400, sortOrder: 1 },
     competitionGroup: {
       del: false,
       id: group.id,

@@ -15,6 +15,13 @@
       "when": 1797684858564,
       "tag": "0001_sync_rev",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798384195420,
+      "tag": "0002_drop_unused_columns",
+      "breakpoints": true
     }
   ]
 }

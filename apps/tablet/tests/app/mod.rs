@@ -168,7 +168,6 @@ fn core_rows(events: &[(&str, &str, &str)]) -> Vec<Change> {
                 event_id: (*id).into(),
                 name: (at + 1).to_string(),
                 length_m: Some(length),
-                points: None,
                 sort_order: at as i32,
             }));
         }
@@ -586,7 +585,6 @@ impl Desk {
                 event_id: TODAY.into(),
                 name: n.to_string(),
                 length_m: Some(1500 + 400 * n as u32),
-                points: None,
                 sort_order: n as i32,
             }))
         };

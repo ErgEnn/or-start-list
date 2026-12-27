@@ -72,7 +72,6 @@ fn synthetic(today: Date) -> Model {
             event_id: "event".into(),
             name: "1".into(),
             length_m: None,
-            points: None,
             sort_order: 1,
         })),
         Change::Put(Row::CompetitionGroup(CompetitionGroup {

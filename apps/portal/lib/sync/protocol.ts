@@ -91,7 +91,6 @@ export const changeRowSchema = z.discriminatedUnion("c", [
       eventId: uuid,
       name: z.string(),
       lengthM: int32.nullable(),
-      points: int32.nullable(),
       sortOrder: int,
     }),
   ),

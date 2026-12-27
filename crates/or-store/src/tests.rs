@@ -815,7 +815,7 @@ fn row() -> impl Strategy<Value = Row> {
         2 => (pick(&EVENTS), "2026-1[0-2]-1[0-9]")
             .prop_map(|(id, date)| Row::Event(Event { name: format!("Võistlus {id}"), id, date: date.parse().unwrap() })),
         1 => (pick(&["c1", "c2"]), pick(&EVENTS), proptest::option::of(0u32..9000), -2i32..3)
-            .prop_map(|(id, event_id, length_m, sort_order)| Row::Course(Course { name: format!("Rada {id}"), id, event_id, length_m, points: None, sort_order })),
+            .prop_map(|(id, event_id, length_m, sort_order)| Row::Course(Course { name: format!("Rada {id}"), id, event_id, length_m, sort_order })),
         1 => (gender(), proptest::option::of(1950i16..2020)).prop_map(|(gender, min_birth_year)| {
             Row::CompetitionGroup(CompetitionGroup { id: "k1".into(), name: "N21".into(), gender, min_birth_year, max_birth_year: None, price_cents: 1200 })
         }),

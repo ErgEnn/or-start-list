@@ -11,7 +11,6 @@ type CourseFormItem = {
   id?: string;
   name: string;
   lengthKm?: number | null;
-  points?: number | null;
 };
 
 type CourseFormValues = {
@@ -23,7 +22,6 @@ type CoursesPayload = {
     id: string;
     name: string;
     lengthM: number | null;
-    points: number | null;
   }>;
 };
 
@@ -69,7 +67,6 @@ export default function EventCoursesPage() {
             id: item.id,
             name: item.name,
             lengthM: item.lengthKm == null ? null : Math.round(item.lengthKm * 1000),
-            points: item.points ?? null,
           })),
         }),
       });
@@ -124,13 +121,6 @@ export default function EventCoursesPage() {
                         >
                           <InputNumber min={0} precision={3} style={{ width: "100%" }} />
                         </Form.Item>
-                        <Form.Item
-                          label={t("events.coursePoints")}
-                          name={[field.name, "points"]}
-                          style={{ marginBottom: 0, width: 180 }}
-                        >
-                          <InputNumber min={0} precision={0} style={{ width: "100%" }} />
-                        </Form.Item>
                         <Button
                           icon={<ArrowUpOutlined />}
                           disabled={index === 0}
@@ -151,7 +141,7 @@ export default function EventCoursesPage() {
                       </Space>
                     </Card>
                   ))}
-                  <Button icon={<PlusOutlined />} onClick={() => add({ name: "", lengthKm: null, points: null })}>
+                  <Button icon={<PlusOutlined />} onClick={() => add({ name: "", lengthKm: null })}>
                     {t("events.courseAdd")}
                   </Button>
                 </Space>

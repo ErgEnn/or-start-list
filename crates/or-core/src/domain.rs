@@ -186,7 +186,6 @@ pub struct Course {
     pub event_id: String,
     pub name: String,
     pub length_m: Option<u32>,
-    pub points: Option<u32>,
     pub sort_order: i32,
 }
 

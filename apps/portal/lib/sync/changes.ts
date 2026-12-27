@@ -47,7 +47,6 @@ export const lanes: Record<Lane, Collection[]> = {
         eventId: courses.eventId,
         name: courses.name,
         lengthM: courses.lengthM,
-        points: courses.points,
         sortOrder: courses.sortOrder,
       },
     },

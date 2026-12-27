@@ -14,7 +14,10 @@ use crate::{DB_FILE, Error, Result};
 /// Only `setting`, `sync_state`, `lane` and `event_log` hold anything that
 /// cannot be downloaded again. A later step may drop and recreate a mirrored
 /// table if it also sets the lane cursors back to 0.
-pub(crate) const MIGRATIONS: &[&str] = &[V1];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
+
+/// Course points were never used.
+const V2: &str = "ALTER TABLE course DROP COLUMN points;";
 
 // Every mirrored table ends with:
 //   seq         the local event that last wrote the row, 0 if it was downloaded

@@ -335,7 +335,6 @@ async function putCorrection(
     status,
     correctedAt: at,
     deviceId,
-    deviceEventPosition: position,
     resolvedAt: status === "resolved" ? new Date() : null,
     resolvedBy: status === "resolved" ? "register" : null,
   };

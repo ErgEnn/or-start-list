@@ -43,10 +43,6 @@ export const PUT = adminRoute<Params>(async (request, { params }) => {
     if (lengthM === "invalid") {
       return badRequest("lengthM must be a non-negative whole number of metres");
     }
-    const points = parseOptionalInt(item?.points);
-    if (points === "invalid") {
-      return badRequest("points must be a non-negative integer");
-    }
     // no id, or one that cannot be a course: a new course
     const id = typeof item?.id === "string" && isUuid(item.id) ? item.id : null;
     if (id && seenIds.has(id)) {
@@ -55,7 +51,7 @@ export const PUT = adminRoute<Params>(async (request, { params }) => {
     if (id) {
       seenIds.add(id);
     }
-    items.push({ id, name, lengthM, points });
+    items.push({ id, name, lengthM });
   }
 
   const courses = isUuid(params.eventId) ? await writeTx((tx) => saveCourses(tx, params.eventId, items)) : null;

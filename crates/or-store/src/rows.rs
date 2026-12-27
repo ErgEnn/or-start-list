@@ -33,7 +33,7 @@ const fn table(
 
 static EVENT: Table = table("event", Lane::Core, &["id"], &["name", "date"], false);
 static COURSE: Table =
-    table("course", Lane::Core, &["id"], &["event_id", "name", "length_m", "points", "sort_order"], false);
+    table("course", Lane::Core, &["id"], &["event_id", "name", "length_m", "sort_order"], false);
 static COMPETITION_GROUP: Table = table(
     "competition_group",
     Lane::Core,
@@ -151,7 +151,7 @@ fn row_values(row: &Row) -> (&'static Table, Vec<Value>) {
         Row::Event(r) => (&EVENT, vec![text(&r.id), text(&r.name), text(r.date)]),
         Row::Course(r) => (
             &COURSE,
-            vec![text(&r.id), text(&r.event_id), text(&r.name), r.length_m.into(), r.points.into(), r.sort_order.into()],
+            vec![text(&r.id), text(&r.event_id), text(&r.name), r.length_m.into(), r.sort_order.into()],
         ),
         Row::CompetitionGroup(r) => (
             &COMPETITION_GROUP,
@@ -264,8 +264,7 @@ fn read_row(table: &Table, r: &rusqlite::Row) -> rusqlite::Result<Row> {
             event_id: r.get(1)?,
             name: r.get(2)?,
             length_m: r.get(3)?,
-            points: r.get(4)?,
-            sort_order: r.get(5)?,
+            sort_order: r.get(4)?,
         }),
         "competition_group" => Row::CompetitionGroup(CompetitionGroup {
             id: r.get(0)?,

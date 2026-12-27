@@ -60,7 +60,7 @@ fn registration(competitor: &str, paid: i64) -> Row {
 }
 
 fn course(id: &str) -> Row {
-    Row::Course(Course { id: id.into(), event_id: EVENT.into(), name: id.into(), length_m: None, points: None, sort_order: 0 })
+    Row::Course(Course { id: id.into(), event_id: EVENT.into(), name: id.into(), length_m: None, sort_order: 0 })
 }
 
 /// A desk: the store thread, the sync engine, and what the UI would hold.

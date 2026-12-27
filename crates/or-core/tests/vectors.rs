@@ -16,7 +16,7 @@ fn event(id: &str, date: &str) -> Row {
 }
 
 fn course(id: &str, name: &str, sort_order: i32) -> Row {
-    Row::Course(Course { id: id.into(), event_id: TODAY.into(), name: name.into(), length_m: None, points: None, sort_order })
+    Row::Course(Course { id: id.into(), event_id: TODAY.into(), name: name.into(), length_m: None, sort_order })
 }
 
 /// A competition group written as in the vectors: `class("M21", Some(Male), Some(2000), Some(2005))`.

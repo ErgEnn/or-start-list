@@ -88,7 +88,7 @@ it("accepts only a name and a real date for an event", () => {
 it("saves courses in the given order and soft-deletes the ones left out", async () => {
   const event = await newEvent("Neljapäevak 50", "2026-12-17");
   const other = await newEvent("Neljapäevak 51", "2026-12-24");
-  const course = (name: string, id: string | null = null) => ({ id, name, lengthM: 4200, points: null });
+  const course = (name: string, id: string | null = null) => ({ id, name, lengthM: 4200 });
 
   const first = (await writeTx((tx) => saveCourses(tx, event.id, [course("Pikk"), course("Lühike"), course("Keskmine")])))!;
   expect(first.map((row) => row.name)).toEqual(["Pikk", "Lühike", "Keskmine"]);
@@ -120,8 +120,8 @@ it("soft-deletes an event with its courses and restores both", async () => {
   const empty = await newEvent("Tühi", "2026-12-18");
   const saved = (await writeTx((tx) =>
     saveCourses(tx, event.id, [
-      { id: null, name: "Pikk", lengthM: null, points: null },
-      { id: null, name: "Varem eemaldatud", lengthM: null, points: null },
+      { id: null, name: "Pikk", lengthM: null },
+      { id: null, name: "Varem eemaldatud", lengthM: null },
     ]),
   ))!;
   await writeTx((tx) => saveCourses(tx, event.id, [{ ...saved[0] }]));
