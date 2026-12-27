@@ -148,16 +148,22 @@ async fn session(sink: &impl Fn(SiEvent), connected: &mut bool) -> btleplug::Res
     }
 }
 
+/// The reader with the strongest signal: with two in range, the one on this desk.
 async fn find(peripherals: &[Peripheral]) -> Option<(Peripheral, String)> {
+    let mut best: Option<(i16, Peripheral, String)> = None;
     for peripheral in peripherals {
         let Ok(Some(properties)) = peripheral.properties().await else { continue };
         let name = properties.local_name.unwrap_or_default();
         // Some systems ignore the scan filter.
-        if properties.services.contains(&SERVICE) || name.starts_with("Reader BT") {
-            return Some((peripheral.clone(), name));
+        if !properties.services.contains(&SERVICE) && !name.starts_with("Reader BT") {
+            continue;
+        }
+        let rssi = properties.rssi.unwrap_or(i16::MIN);
+        if best.as_ref().is_none_or(|(strongest, ..)| rssi > *strongest) {
+            best = Some((rssi, peripheral.clone(), name));
         }
     }
-    None
+    best.map(|(_, peripheral, name)| (peripheral, name))
 }
 
 #[cfg(test)]

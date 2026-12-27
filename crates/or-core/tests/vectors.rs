@@ -567,10 +567,7 @@ fn vectors_21_to_25_search() {
     for query in ["õun", "ül õ", "ÕUN"] {
         assert_eq!(desk.found(query), ["12345"], "{query}"); // 23
     }
-    // 23, amended: õ is a letter of its own. `o` for `õ` is a typing error,
-    // found once the word is long enough to allow one.
-    assert!(desk.found("oun").is_empty());
-    assert_eq!(desk.found("ouna"), ["12345"]);
+    assert_eq!(desk.found("oun"), ["12345"]);
     assert_eq!(desk.found("liis"), ["77"]); // 24: any word of a field
     assert_eq!(desk.found("ilves"), ["78", "77"]); // 25: last name before club
     assert_eq!(desk.found("mari"), ["77", "100"]); // S4c: Saar before Tamm
@@ -607,8 +604,8 @@ fn s6_s_and_z_match_their_carons_both_ways() {
     // A foreign diacritic folds to its base letter.
     assert_eq!(desk.found("egert"), ["5", "6"]);
     assert_eq!(desk.found("égert"), ["6", "5"]);
-    // The Estonian vowels do not: `u` is not `ü` (short of a typing error, below).
-    assert!(desk.found("mul").is_empty());
+    // So do the Estonian vowels.
+    assert_eq!(desk.found("mul"), ["6"]);
     assert_eq!(desk.found("mül"), ["6"]);
 }
 

@@ -116,17 +116,15 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     collation_key(a).cmp(&collation_key(b))
 }
 
-/// Fold text for matching: lower-case, `š` as `s`, `ž` as `z`, and foreign
-/// diacritics stripped (`é` as `e`). The Estonian vowels `õ ä ö ü` stay letters
-/// of their own: `o` is not `õ`.
+/// Fold text for matching: lower-case, every diacritic stripped (`š` as `s`,
+/// `õ` as `o`). A match on the letters as typed still ranks first.
 ///
-/// `fold("Šmigun-Vähi") == "smigun-vähi"`.
+/// `fold("Šmigun-Vähi") == "smigun-vahi"`.
 pub fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for original in text.chars().flat_map(char::to_lowercase) {
         match original {
             _ if original.is_ascii() => out.push(original),
-            'õ' | 'ä' | 'ö' | 'ü' => out.push(original),
             _ => match expand_special(original) {
                 Some(expansion) => out.push_str(expansion),
                 None => out.extend(original.nfd().filter(|part| !is_combining_mark(*part))),
@@ -256,11 +254,11 @@ mod tests {
     }
 
     #[test]
-    fn fold_keeps_the_estonian_vowels() {
-        assert_eq!(fold("Šmigun-Vähi"), "smigun-vähi");
+    fn fold_strips_all_diacritics() {
+        assert_eq!(fold("Šmigun-Vähi"), "smigun-vahi");
         assert_eq!(fold("Žanna ŽŠ"), "zanna zs");
-        assert_eq!(fold("SÖÖT"), "sööt");
-        assert_eq!(fold("Õun Ülle"), "õun ülle");
+        assert_eq!(fold("SÖÖT"), "soot");
+        assert_eq!(fold("Õun Ülle"), "oun ulle");
         assert_eq!(fold("Égert Åsa"), "egert asa");
         assert_eq!(fold("Łukasz Sørensen Weiß"), "lukasz sorensen weiss");
         assert_eq!(fold("12345"), "12345");
@@ -268,7 +266,7 @@ mod tests {
 
     #[test]
     fn words_keep_what_was_typed_beside_the_folded_form() {
-        assert_eq!(words("Šarlote-Õie"), vec![("šarlote".into(), "sarlote".into()), ("õie".into(), "õie".into())]);
+        assert_eq!(words("Šarlote-Õie"), vec![("šarlote".into(), "sarlote".into()), ("õie".into(), "oie".into())]);
     }
 
     #[test]
