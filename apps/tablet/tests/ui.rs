@@ -337,8 +337,8 @@ fn typing_on_the_mock_searches_and_marks_matches() {
     let regions = layout::regions(&LayoutInput {
         screen: Rect::from_min_size(Pos2::ZERO, LANDSCAPE),
         keyboard_open: true,
-        query_empty: true,
         recents_expanded: true,
+        row_height: layout::row_height(h.state().text_scale),
     });
     let keys = keyboard::key_rects(regions.keyboard.expect("keyboard open"), KeyLayout::Search);
     let center = |c: char| {

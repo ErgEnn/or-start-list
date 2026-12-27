@@ -1,5 +1,5 @@
 //! The main screen (docs/rewrite/research/06-ux.md §2): header, search, filter
-//! chips, the list as a table and recents. Registering someone replaces all of
+//! chips, the list as a table and a strip of recents under it. Registering someone replaces all of
 //! it with the registration screen (`panel`).
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
@@ -14,7 +14,7 @@ use or_sync::{Blocker, Link, SyncStatus};
 use crate::app::{App, Screen, date_text, hhmm};
 use crate::icons::{self, Icon};
 use crate::keyboard::{self, KeyAction, KeyLayout, Query};
-use crate::layout::{self, LayoutInput, RECENTS_HEADER, RECENTS_ROW};
+use crate::layout::{self, LayoutInput, RECENTS_HEADER, RECENTS_ROW, RECENTS_SHOWN};
 use crate::panel::{self, Action};
 use crate::strings;
 use crate::theme::{self, CHROME_FONT, CHROME_SCALE, GAP, PAD, color, regular};
@@ -22,6 +22,9 @@ use crate::widgets::{
     self, ButtonKind, Header, HeaderAction, Marks, RecentsAction, RowData, RowState, SearchAction,
     SiState, SyncState, region,
 };
+
+/// Between the search field, which ends in ✕, and the SI button.
+const SI_CLEARANCE: f32 = 24.0;
 
 /// How long a saved row stays tinted.
 const SAVED_TINT_SECONDS: f64 = 2.5;
@@ -41,8 +44,8 @@ impl App {
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open && self.settings.keyboard == KeyboardMode::App,
-            query_empty: self.query.text.is_empty(),
             recents_expanded: self.recents_expanded,
+            row_height: layout::row_height(s),
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -52,9 +55,7 @@ impl App {
 
         self.header(ui, regions.header);
         self.search_row(ui, regions.search);
-        if let Some(chips) = regions.chips {
-            self.chips_row(ui, chips);
-        }
+        self.chips_row(ui, regions.chips);
         let table = regions.table_header.union(regions.list);
         let table = self.todays_event_banner(ui, table);
         let (titles, rows) = table.split_top_bottom_at_y(table.top() + layout::TABLE_HEADER);
@@ -70,10 +71,8 @@ impl App {
             }
         }
 
-        if landscape {
-            self.recents_column(ui, regions.dock, s);
-        } else {
-            self.recents_strip(ui, regions.dock, s);
+        if regions.dock.height() > 0.0 {
+            self.recents_strip(ui, regions.dock, landscape, s);
         }
 
         self.show_toast(ui, regions.list);
@@ -110,7 +109,7 @@ impl App {
             let first = self
                 .hits
                 .as_ref()
-                .and_then(|(_, _, hits)| hits.ids.first().copied());
+                .and_then(|(.., hits)| hits.ids.first().copied());
             if let Some(id) = first
                 .and_then(|idx| self.model.row(idx))
                 .map(|row| row.competitor.id.clone())
@@ -155,9 +154,9 @@ impl App {
         }
     }
 
-    /// The SI chip: a card that waits is opened by a tap; otherwise the tap
-    /// says whether a reader is there (the serial thread looks for one by itself).
-    fn si_chip(&mut self, ui: &mut Ui) {
+    /// The SI button: a card that waits is opened by a tap; otherwise the tap
+    /// says whether a reader is there (the SI thread looks for one by itself).
+    fn si_chip(&mut self, ui: &mut Ui, height: f32) {
         let card = self
             .si_card
             .filter(|_| self.si_waiting)
@@ -167,7 +166,7 @@ impl App {
             (None, Some(_)) => SiState::Ready,
             (None, None) => SiState::Disconnected,
         };
-        if !widgets::si_chip(ui, state).clicked() {
+        if !widgets::si_chip(ui, height, state).clicked() {
             return;
         }
         match (self.si_card.filter(|_| self.si_waiting), &self.si_port) {
@@ -196,7 +195,9 @@ impl App {
                 if new.clicked() {
                     self.open_new_competitor("");
                 }
-                self.si_chip(ui);
+                self.si_chip(ui, inner.height());
+                // Clear of the field's ✕: neither is hit for the other.
+                ui.add_space(SI_CLEARANCE);
                 let field = ui.available_rect_before_wrap();
                 match widgets::search_field(
                     ui,
@@ -260,6 +261,8 @@ impl App {
         });
         if let Some(filter) = chosen {
             self.filter = filter;
+            // A search narrowed to another group starts at its top.
+            self.results_shown_for.clear();
         }
     }
 
@@ -295,15 +298,15 @@ impl App {
         rest
     }
 
-    /// Runs the search when the query or the data changed. Always over the
-    /// whole directory: the chip only filters the default list.
+    /// Runs the search when the query, the filter or the data changed. With
+    /// a group chosen, only that group is searched.
     fn refresh_hits(&mut self) {
-        let fresh = matches!(&self.hits, Some((text, revision, _)) if *text == self.query.text && *revision == self.revision);
+        let fresh = matches!(&self.hits, Some((text, filter, revision, _))
+            if *text == self.query.text && *filter == self.filter && *revision == self.revision);
         if !fresh {
-            self.hits = self
-                .model
-                .search(&self.query.text, Filter::All)
-                .map(|hits| (self.query.text.clone(), self.revision, hits));
+            let (text, filter) = (self.query.text.clone(), self.filter.clone());
+            let hits = self.model.search(&text, filter_of(&filter));
+            self.hits = hits.map(|hits| (text, filter, self.revision, hits));
         }
     }
 
@@ -345,7 +348,7 @@ impl App {
         }
 
         let model = &self.model;
-        let hits = self.hits.as_ref().map(|(_, _, hits)| hits);
+        let hits = self.hits.as_ref().map(|(.., hits)| hits);
         let ids = hits.map_or(model.list(filter_of(&self.filter)), |hits| &hits.ids);
         let query_tokens = if hits.is_some() {
             tokens(&self.query.text)
@@ -362,15 +365,25 @@ impl App {
         };
         let row_height = layout::row_height(s);
         let mut opened = None;
-        let mut add_code = None;
+        let mut offer_taken = false;
+        // Nothing found: in a group, the search can go on among everyone; a
+        // number nobody has can be the code of someone new. A card number
+        // that found nobody is not such a code.
+        let code = self.query.text.trim();
+        let from_card = self.si_card.is_some_and(|card| card.to_string() == code);
+        let offer = if hits.is_none() {
+            None
+        } else if self.filter.is_some() {
+            Some((None, strings::SEARCH_EVERYONE.to_owned()))
+        } else if !from_card && !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()) {
+            Some((Some(Icon::Plus), strings::add_with_code(code)))
+        } else {
+            None
+        };
         region(ui, "list", rows_rect, |ui| {
             ui.painter().rect_filled(rows_rect, 0, color::SURFACE);
             if total == 0 {
-                // A card number that found nobody is not a code to add someone under.
-                let from_card = self
-                    .si_card
-                    .is_some_and(|card| card.to_string() == self.query.text.trim());
-                add_code = empty_list(ui, rows_rect, hits.is_some(), !from_card, &self.query.text);
+                offer_taken = empty_list(ui, rows_rect, hits.is_some(), offer.as_ref());
                 return;
             }
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -432,7 +445,10 @@ impl App {
         if let Some(id) = opened {
             self.open_competitor(&id);
         }
-        if let Some(code) = add_code {
+        if offer_taken && self.filter.is_some() {
+            self.filter = None;
+        } else if offer_taken {
+            let code = self.query.text.trim().to_owned();
             self.open_new_competitor(&code);
         }
     }
@@ -487,75 +503,19 @@ impl App {
         model.registrations().iter().take(count).map(line).collect()
     }
 
-    /// Landscape: recents fill the right column, running totals as receipt-style lines.
-    fn recents_column(&mut self, ui: &mut Ui, rect: Rect, s: f32) {
+    /// The recents under the list: the last four registrations, each with
+    /// the running total it ends, or collapsed to one line.
+    fn recents_strip(&mut self, ui: &mut Ui, rect: Rect, landscape: bool, s: f32) {
         ui.painter().rect_filled(rect, 0, color::SURFACE);
-        ui.painter().vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, color::LINE),
-        );
-        let (header, _) = rect.split_top_bottom_at_y(rect.top() + 64.0);
-        let count = self.model.registrations().len();
-        if widgets::recents_header(ui, header, count, None).is_some() {
-            self.screen = Screen::Registrations;
-        }
         ui.painter().hline(
             rect.x_range(),
-            header.bottom() - 0.5,
-            Stroke::new(1.0, color::LINE),
+            rect.top() + 0.5,
+            Stroke::new(1.0, color::LINE_STRONG),
         );
-        if count == 0 {
-            empty_note(
-                ui,
-                pos2(rect.left() + PAD, header.bottom() + PAD),
-                strings::RECENTS_EMPTY,
-            );
-            return;
-        }
-
-        let totals = self.model.totals();
-        let lines = self.recents((rect.height() / RECENTS_ROW) as usize);
-        let line = |y: f32, height: f32| {
-            Rect::from_min_max(pos2(rect.left() + 1.0, y), pos2(rect.right(), y + height))
-        };
-        let mut y = header.bottom();
-        let mut opened = None;
-        for (index, (id, time, name, course, cents)) in lines.iter().enumerate() {
-            if y + RECENTS_ROW > rect.bottom() {
-                break;
-            }
-            let row = line(y, RECENTS_ROW);
-            if recents_tap(ui, row, name, course) {
-                opened = Some(id.clone());
-            }
-            widgets::recents_line(
-                ui,
-                row,
-                s,
-                (time, name, course, *cents),
-                self.is_just_saved(id),
-            );
-            y += RECENTS_ROW;
-            if (1..4).contains(&index) && y + 32.0 <= rect.bottom() {
-                widgets::subtotal_line(ui, line(y, 32.0), s, index + 1, totals[index - 1]);
-                y += 32.0;
-            }
-        }
-        if let Some(id) = opened {
-            self.open_competitor(&id);
-        }
-    }
-
-    /// Portrait: recents under the list, four lines or collapsed to one.
-    fn recents_strip(&mut self, ui: &mut Ui, rect: Rect, s: f32) {
-        ui.painter().rect_filled(rect, 0, color::SURFACE);
-        ui.painter()
-            .hline(rect.x_range(), rect.top() + 0.5, theme::divider());
         let size = theme::secondary_size(s).min(26.0);
         let count = self.model.registrations().len();
         let totals = self.model.totals();
-        let lines = self.recents(4);
+        let lines = self.recents(RECENTS_SHOWN);
 
         if rect.height() <= RECENTS_ROW {
             // Collapsed: the newest line, then the running totals.
@@ -627,11 +587,22 @@ impl App {
                 strings::RECENTS_EMPTY,
             );
         }
+        // Newest first, down each column: one column in portrait, two in landscape.
+        let columns = layout::recents_columns(landscape);
+        let rows = RECENTS_SHOWN.div_ceil(columns);
+        let width = rect.width() / columns as f32;
+        for column in 1..columns {
+            let x = rect.left() + column as f32 * width;
+            ui.painter()
+                .vline(x, header.bottom()..=rect.bottom(), theme::divider());
+        }
         let mut opened = None;
         for (index, (id, time, name, course, cents)) in lines.iter().enumerate() {
-            let y = header.bottom() + index as f32 * RECENTS_ROW;
-            let line =
-                Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + RECENTS_ROW));
+            let min = pos2(
+                rect.left() + (index / rows) as f32 * width,
+                header.bottom() + (index % rows) as f32 * RECENTS_ROW,
+            );
+            let line = Rect::from_min_size(min, vec2(width, RECENTS_ROW));
             // Left: the registration. Right: the running total it ends.
             let (entry_rect, total_rect) = line.split_left_right_at_fraction(0.6);
             if recents_tap(ui, line, name, course) {
@@ -730,15 +701,14 @@ fn empty_note(ui: &Ui, at: egui::Pos2, text: &str) {
     );
 }
 
-/// Nothing to list. For a search by number that found nobody, offers to add
-/// that code: returns it when the button was tapped.
+/// Nothing to list. `offer` is a way on (search everyone, add this code) as a
+/// button with its icon and label: returns true when it was tapped.
 fn empty_list(
     ui: &mut Ui,
     rect: Rect,
     searching: bool,
-    offer_add: bool,
-    query: &str,
-) -> Option<String> {
+    offer: Option<&(Option<Icon>, String)>,
+) -> bool {
     let message = if searching {
         strings::NO_COMPETITORS_FOUND
     } else {
@@ -750,6 +720,7 @@ fn empty_list(
         color::INK_500,
         rect.width() - 2.0 * PAD,
     );
+    // Under the keyboard the list is short: the button has to fit below the message.
     let top = rect.top() + (0.25 * rect.height()).min(96.0);
     let bottom = top + galley.size().y;
     ui.painter().galley(
@@ -758,29 +729,14 @@ fn empty_list(
         color::INK_500,
     );
 
-    let code = query.trim();
-    if !searching
-        || !offer_add
-        || code.is_empty()
-        || !code.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
+    let Some((icon, label)) = offer else {
+        return false;
+    };
     let size = vec2((rect.width() - 2.0 * PAD).min(480.0), 56.0);
     let button = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, bottom + PAD), size);
-    let label = strings::add_with_code(code);
     region(ui, "add", button, |ui| {
-        widgets::button(
-            ui,
-            size,
-            ButtonKind::Secondary,
-            Some(Icon::Plus),
-            &label,
-            CHROME_SCALE,
-        )
-        .clicked()
+        widgets::button(ui, size, ButtonKind::Secondary, *icon, label, CHROME_SCALE).clicked()
     })
-    .then(|| code.to_owned())
 }
 
 /// A recents line opens that person. Its name for screen readers and tests

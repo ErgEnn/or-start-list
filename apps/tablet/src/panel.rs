@@ -1,9 +1,10 @@
 //! The registration screen (docs/rewrite/research/06-ux.md §3.1). It takes the
-//! whole window: who and which course first, the amount and Save in a column
-//! at the right (landscape) or across the bottom (portrait). It renders a
+//! whole window and shows every field at once: who, course and group, then
+//! how it is paid, the amount and Save, in a column at the right (landscape)
+//! or below (portrait). Where large text makes a part scroll, it says so. It renders a
 //! `DraftView` and calls the draft's setters; every rule lives in `or-core`.
 
-use egui::scroll_area::ScrollSource;
+use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -493,8 +494,8 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     let price_row = take(price_height);
     let banner = take(banner_height);
     let pad_row = take(pad_size.y);
-    // Landscape: the choices are read back right above them, when there is room.
-    let summary_rect = Rect::from_min_max(side.min, pos2(side.right(), slice));
+    // Landscape: how it is paid, above the amount.
+    let payment_rect = Rect::from_min_max(side.min, pos2(side.right(), slice));
 
     // Keys first, so this frame already shows what they did.
     let mut keys = std::mem::take(&mut panel.keys);
@@ -529,6 +530,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         |problem: Problem, message: &'static str| (*tried && has(problem)).then_some(message);
     let mut edits: Vec<Edit> = Vec::new();
     let mut action = None;
+    let to_top = std::mem::take(fresh);
     if widgets::page_header(ui, bar, strings::REGISTRATION, true) {
         action = Some(Action::Close);
     }
@@ -636,16 +638,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         });
         ui.spacing_mut().interact_size.y = button_height;
 
-        let mut body = ScrollArea::vertical()
-            .id_salt("body")
-            .auto_shrink(false)
-            .scroll_source(ScrollSource::ALL);
-        if std::mem::take(fresh) {
-            body = body.vertical_scroll_offset(0.0);
-        }
-        body.show(ui, |ui| {
-            // Room for the scroll bar beside the widest rows.
-            ui.set_max_width(ui.available_width() - GAP);
+        scrolling(ui, "body", to_top, |ui| {
             ui.add_space(PAD);
 
             if view.is_new {
@@ -716,33 +709,54 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                 }
 
                 ui.add_space(SECTION_GAP - GAP);
-                widgets::section_label(ui, strings::GENDER, None);
-                gender_buttons(ui, s, view.gender, &mut edits);
-
-                ui.add_space(SECTION_GAP - GAP);
-                let bad = field == Some(Field::BirthYear) && *typed_invalid;
-                widgets::section_label(
-                    ui,
-                    strings::BIRTH_YEAR,
-                    bad.then_some(strings::BIRTH_YEAR_INVALID),
-                );
-                let year = view
-                    .birth
-                    .map(|birth| birth.year().to_string())
-                    .unwrap_or_default();
-                let active = field == Some(Field::BirthYear);
-                let shown = if active {
-                    typed.as_str()
+                // Landscape has the width for gender and birth year side by
+                // side, which keeps the course and the group on the screen.
+                let (layout, width) = if env.landscape {
+                    let half = (ui.available_width() - PAD) / 2.0;
+                    (egui::Layout::left_to_right(Align::Min), half)
                 } else {
-                    year.as_str()
+                    (egui::Layout::top_down(Align::Min), ui.available_width())
                 };
-                let response = number_field(ui, s, strings::BIRTH_YEAR, shown, "AAAA", active, bad);
-                if active {
-                    reveal_rect(ui, response.rect);
-                }
-                if response.clicked() {
-                    edits.push(Edit::Activate(Field::BirthYear));
-                }
+                let size = vec2(ui.available_width(), 0.0);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        widgets::section_label(ui, strings::GENDER, None);
+                        gender_buttons(ui, s, view.gender, &mut edits);
+                    });
+                    if env.landscape {
+                        ui.add_space(PAD - GAP);
+                    } else {
+                        ui.add_space(SECTION_GAP - GAP);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        let bad = field == Some(Field::BirthYear) && *typed_invalid;
+                        widgets::section_label(
+                            ui,
+                            strings::BIRTH_YEAR,
+                            bad.then_some(strings::BIRTH_YEAR_INVALID),
+                        );
+                        let year = view
+                            .birth
+                            .map(|birth| birth.year().to_string())
+                            .unwrap_or_default();
+                        let active = field == Some(Field::BirthYear);
+                        let shown = if active {
+                            typed.as_str()
+                        } else {
+                            year.as_str()
+                        };
+                        let response =
+                            number_field(ui, s, strings::BIRTH_YEAR, shown, "AAAA", active, bad);
+                        if active {
+                            reveal_rect(ui, response.rect);
+                        }
+                        if response.clicked() {
+                            edits.push(Edit::Activate(Field::BirthYear));
+                        }
+                    });
+                });
                 ui.add_space(SECTION_GAP - GAP);
             } else if *fixing {
                 // Corrections: gender and birth date, even when values exist.
@@ -883,22 +897,9 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                 }
             });
 
-            ui.add_space(SECTION_GAP - GAP);
-            widgets::section_label(ui, strings::PAYMENT_METHOD, None);
-            let labels: Vec<&str> = PaymentMethod::ALL
-                .iter()
-                .map(|method| method_label(*method))
-                .collect();
-            let mut method = PaymentMethod::ALL
-                .iter()
-                .position(|method| *method == view.method);
-            if widgets::segmented(ui, s, &labels, &mut method)
-                && let Some(at) = method
-            {
-                edits.push(Edit::Method(PaymentMethod::ALL[at]));
-            }
-            if view.method == PaymentMethod::Other {
-                payer_line(ui, s, &view, env.model, &mut edits);
+            if !env.landscape {
+                ui.add_space(SECTION_GAP - GAP);
+                payment(ui, s, &view, env.model, &mut edits);
             }
 
             if view.existing.is_some() {
@@ -922,7 +923,14 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     });
 
     if env.landscape {
-        summary(ui, summary_rect, s, &view);
+        region(ui, "payment", payment_rect.shrink2(vec2(PAD, 0.0)), |ui| {
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+            scrolling(ui, "payment", to_top, |ui| {
+                ui.add_space(PAD);
+                payment(ui, s, &view, env.model, &mut edits);
+                ui.add_space(PAD);
+            });
+        });
     }
 
     if let Some(text) = banner_text {
@@ -1016,6 +1024,102 @@ fn gender_buttons(ui: &mut Ui, s: f32, gender: Option<Gender>, edits: &mut Vec<E
     }
 }
 
+/// A part of the form that scrolls when it has to (large text, a new
+/// competitor's extra fields). Then it shows: the bar is always drawn, and
+/// while fields are hidden below, a button on the bottom edge says so and
+/// scrolls to them.
+fn scrolling(ui: &mut Ui, salt: &str, to_top: bool, add_contents: impl FnOnce(&mut Ui)) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = false;
+    scroll.bar_width = 8.0;
+    // The bar's handle: grey, not as heavy as the selected buttons beside it.
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.fg_stroke.color = color::INK_500;
+    }
+    let mut area = ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink(false)
+        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+        .scroll_source(ScrollSource::ALL);
+    // Where the button under the fields asked to scroll to, last frame.
+    let jump = ui.scope_id().with((salt, "jump"));
+    let target = ui.data_mut(|data| data.remove_temp::<f32>(jump));
+    if let Some(offset) = if to_top { Some(0.0) } else { target } {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let out = area.show(ui, add_contents);
+    let view = out.inner_rect;
+    let offset = out.state.clamped_offset().y;
+    let hidden = out.content_size.y - offset - view.height();
+    if hidden <= GAP {
+        return;
+    }
+    let label = widgets::text(
+        ui,
+        strings::MORE_BELOW,
+        semibold(theme::CAPTION_FONT),
+        Color32::WHITE,
+    );
+    let size = vec2(label.size().x + 20.0 + 3.0 * PAD, 40.0);
+    let pill = Rect::from_center_size(
+        pos2(view.center().x, view.bottom() - GAP - size.y / 2.0),
+        size,
+    );
+    let target = pill.expand2(vec2(0.0, (theme::TOUCH_MIN - size.y) / 2.0));
+    let response = widgets::tap_target(ui, target, Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, strings::MORE_BELOW));
+    let fill = if response.is_pointer_button_down_on() {
+        color::PRIMARY_PRESSED
+    } else {
+        color::PRIMARY
+    };
+    let painter = ui.painter();
+    painter.rect_filled(pill, 20, fill);
+    icons::paint(
+        painter,
+        Icon::ChevronDown,
+        pos2(pill.left() + PAD + 10.0, pill.center().y),
+        20.0,
+        Color32::WHITE,
+    );
+    widgets::paint_left(
+        painter,
+        pos2(pill.left() + PAD + 20.0 + GAP, pill.center().y),
+        label,
+    );
+    if response.clicked() {
+        let next = offset + (0.8 * view.height()).min(hidden);
+        ui.data_mut(|data| data.insert_temp(jump, next));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// How it is paid: the method and, with "Muu", who pays.
+fn payment(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut Vec<Edit>) {
+    widgets::section_label(ui, strings::PAYMENT_METHOD, None);
+    let labels: Vec<&str> = PaymentMethod::ALL
+        .iter()
+        .map(|method| method_label(*method))
+        .collect();
+    let mut method = PaymentMethod::ALL
+        .iter()
+        .position(|method| *method == view.method);
+    if widgets::segmented(ui, s, &labels, &mut method)
+        && let Some(at) = method
+    {
+        edits.push(Edit::Method(PaymentMethod::ALL[at]));
+    }
+    if view.method == PaymentMethod::Other {
+        payer_line(ui, s, view, model, edits);
+    }
+}
+
 /// With "Muu": who pays. The covering groups (the cheapest is preselected), or,
 /// for someone no group covers, any group picked by hand.
 fn payer_line(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut Vec<Edit>) {
@@ -1081,57 +1185,6 @@ fn payer_line(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &
 /// Size of the amount to pay: the biggest number on the screen.
 fn amount_size(f: f32) -> f32 {
     (1.75 * f).min(56.0)
-}
-
-/// Landscape: the choices read back right above the amount, one line each. Left out
-/// when the column has no room for it (large text, the pad).
-fn summary(ui: &Ui, rect: Rect, s: f32, view: &DraftView<'_>) {
-    let f = theme::content_size(s);
-    let small = theme::secondary_size(s);
-    let line = (1.6 * f).max(theme::TOUCH_MIN);
-    let course = match &view.course {
-        Some(CourseChoice::Course(id)) => view
-            .courses
-            .iter()
-            .find(|course| course.id == *id)
-            .map(|course| course.name.as_str()),
-        Some(CourseChoice::Undecided) => Some(strings::COURSE_UNDECIDED),
-        None => None,
-    };
-    let method = match view.payer {
-        Some(group) if view.method == PaymentMethod::Other => {
-            format!("{} · {}", method_label(view.method), group.name)
-        }
-        _ => method_label(view.method).to_owned(),
-    };
-    let rows = [
-        (strings::COURSE, course),
-        (
-            strings::COMPETITION_GROUP,
-            view.group.map(|group| group.name.as_str()),
-        ),
-        (strings::PAYMENT_METHOD, Some(method.as_str())),
-    ];
-    if rect.height() < GAP + rows.len() as f32 * line {
-        return;
-    }
-    let painter = ui.painter_at(rect);
-    let (left, right) = (rect.left() + PAD, rect.right() - PAD);
-    let mut y = rect.bottom() - rows.len() as f32 * line;
-    painter.hline(left..=right, y - 0.5, theme::divider());
-    for (label, value) in rows {
-        let label = widgets::text(ui, label, regular(small), color::INK_700);
-        let room = right - left - label.size().x - PAD;
-        let value = match value {
-            Some(value) => widgets::elided(ui, value, semibold(f), color::INK_900, room),
-            None => widgets::text(ui, "–", regular(f), color::INK_500),
-        };
-        let center = y + line / 2.0;
-        widgets::paint_left(&painter, pos2(left, center), label);
-        widgets::paint_left(&painter, pos2(right - value.size().x, center), value);
-        y += line;
-        painter.hline(left..=right, y - 0.5, theme::divider());
-    }
 }
 
 /// The pinned amount: `Tasuda` and the full price (or "restore" after a typed

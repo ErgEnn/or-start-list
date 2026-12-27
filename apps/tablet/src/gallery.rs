@@ -330,8 +330,8 @@ impl Gallery {
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open,
-            query_empty: self.query.text.is_empty(),
             recents_expanded: self.recents_expanded,
+            row_height: layout::row_height(s),
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -366,9 +366,7 @@ impl Gallery {
         }
 
         self.search_row(ui, regions.search);
-        if let Some(chips) = regions.chips {
-            self.chips_row(ui, chips);
-        }
+        self.chips_row(ui, regions.chips);
         widgets::list_header(ui, regions.table_header, s);
         self.list(ui, regions.list, s);
 
@@ -381,9 +379,7 @@ impl Gallery {
             }
         }
 
-        if landscape {
-            recents_column(ui, regions.dock, s);
-        } else if recents_strip(ui, regions.dock, s) {
+        if regions.dock.height() > 0.0 && recents_strip(ui, regions.dock, landscape, s) {
             self.recents_expanded = !self.recents_expanded;
         }
 
@@ -410,7 +406,8 @@ impl Gallery {
                     self.toast = Some(strings::ADD_NEW_COMPETITOR.to_owned());
                     self.toast_since = None;
                 }
-                widgets::si_chip(ui, SiState::Ready);
+                widgets::si_chip(ui, inner.height(), SiState::Ready);
+                ui.add_space(24.0);
                 let field = ui.available_rect_before_wrap();
                 match widgets::search_field(
                     ui,
@@ -931,9 +928,9 @@ impl Gallery {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            widgets::si_chip(ui, SiState::Disconnected);
-            widgets::si_chip(ui, SiState::Ready);
-            widgets::si_chip(ui, SiState::Card("8001234"));
+            widgets::si_chip(ui, 60.0, SiState::Disconnected);
+            widgets::si_chip(ui, 60.0, SiState::Ready);
+            widgets::si_chip(ui, 60.0, SiState::Card("8001234"));
         });
 
         ui.add_space(PAD);
@@ -1210,40 +1207,8 @@ fn amount_cents(payment: Option<usize>) -> i64 {
     }
 }
 
-/// Landscape: recents fill the right column, running totals as receipt-style lines.
-fn recents_column(ui: &mut Ui, rect: Rect, s: f32) {
-    ui.painter().rect_filled(rect, 0, color::SURFACE);
-    ui.painter().vline(
-        rect.left() + 0.5,
-        rect.y_range(),
-        Stroke::new(1.0, color::LINE),
-    );
-    let (header, _) = rect.split_top_bottom_at_y(rect.top() + 64.0);
-    widgets::recents_header(ui, header, 37, None);
-    ui.painter().hline(
-        rect.x_range(),
-        header.bottom() - 0.5,
-        Stroke::new(1.0, color::LINE),
-    );
-
-    let mut y = header.bottom();
-    let mut total = 0;
-    let line = |y: f32, height: f32| {
-        Rect::from_min_max(pos2(rect.left() + 1.0, y), pos2(rect.right(), y + height))
-    };
-    for (index, entry) in RECENTS.iter().enumerate() {
-        widgets::recents_line(ui, line(y, RECENTS_ROW), s, *entry, index == 0);
-        y += RECENTS_ROW;
-        total += entry.3;
-        if (1..4).contains(&index) {
-            widgets::subtotal_line(ui, line(y, 32.0), s, index + 1, total);
-            y += 32.0;
-        }
-    }
-}
-
-/// Portrait: recents under the list, four lines or collapsed to one. Returns true when the header was tapped.
-fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
+/// Recents under the list: four lines (two columns in landscape) or collapsed to one. Returns true when the header was tapped.
+fn recents_strip(ui: &mut Ui, rect: Rect, landscape: bool, s: f32) -> bool {
     ui.painter().rect_filled(rect, 0, color::SURFACE);
     ui.painter().hline(
         rect.x_range(),
@@ -1288,9 +1253,15 @@ fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
     let (header, _) = rect.split_top_bottom_at_y(rect.top() + RECENTS_HEADER);
     let tapped = widgets::recents_header(ui, header, 37, Some(Icon::ChevronDown)).is_some();
     let mut total = 0;
-    for (index, entry) in RECENTS.iter().take(4).enumerate() {
-        let y = header.bottom() + index as f32 * RECENTS_ROW;
-        let line = Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + RECENTS_ROW));
+    let columns = layout::recents_columns(landscape);
+    let rows = layout::RECENTS_SHOWN.div_ceil(columns);
+    let width = rect.width() / columns as f32;
+    for (index, entry) in RECENTS.iter().take(layout::RECENTS_SHOWN).enumerate() {
+        let min = pos2(
+            rect.left() + (index / rows) as f32 * width,
+            header.bottom() + (index % rows) as f32 * RECENTS_ROW,
+        );
+        let line = Rect::from_min_size(min, vec2(width, RECENTS_ROW));
         // Left half: the registration. Right half: the running total it ends.
         let (entry_rect, total_rect) = line.split_left_right_at_fraction(0.6);
         if index == 0 {

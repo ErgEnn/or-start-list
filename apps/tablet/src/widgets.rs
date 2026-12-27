@@ -730,7 +730,8 @@ pub enum SiState<'a> {
     Card(&'a str),
 }
 
-pub fn si_chip(ui: &mut Ui, state: SiState<'_>) -> Response {
+/// The SI button of the search row: as big as `+ Uus` beside it.
+pub fn si_chip(ui: &mut Ui, height: f32, state: SiState<'_>) -> Response {
     let (label, ink) = match state {
         SiState::Disconnected => (format!("{} –", strings::SI_READER), color::INK_500),
         SiState::Ready => (strings::SI_READER.to_owned(), color::INK_900),
@@ -738,8 +739,8 @@ pub fn si_chip(ui: &mut Ui, state: SiState<'_>) -> Response {
     };
     let galley = text(ui, &label, semibold(CHROME_FONT), ink);
     let size = vec2(
-        (galley.size().x + 2.0 * 14.0).max(theme::TOUCH_MIN),
-        theme::TOUCH_MIN,
+        (galley.size().x + 2.0 * PAD).max(112.0),
+        height.max(theme::TOUCH_MIN),
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     label_info(&response, &label);

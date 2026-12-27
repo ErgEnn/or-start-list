@@ -104,6 +104,9 @@ fn bulk(n: usize) -> (String, String) {
     ((20_000 + n).to_string(), name)
 }
 
+/// Tamm Jüri and Õunapuu Ülle both have this SI card.
+const SHARED_CARD: u32 = 7007;
+
 /// `Lill Andres`: in no group, never registered.
 const NOBODY: usize = 133;
 
@@ -121,10 +124,11 @@ fn person(
         gender,
         birth: birth.map(|birth| birth.parse().unwrap()),
         club: club.into(),
-        si_cards: if id == MARI {
-            vec!["8001234".into()]
-        } else {
-            Vec::new()
+        si_cards: match id {
+            MARI => vec!["8001234".into()],
+            // A card the two of them share.
+            JYRI | YLLE => vec![SHARED_CARD.to_string()],
+            _ => Vec::new(),
         },
         provisional: false,
         ..Competitor::bare(id.into())
@@ -546,8 +550,8 @@ impl Desk {
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: true,
-            query_empty: true,
             recents_expanded: true,
+            row_height: layout::row_height(self.app().text_scale()),
         });
         let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), KeyLayout::Search);
         self.type_on(&keys, text);
@@ -776,6 +780,75 @@ fn the_filter_chips_narrow_the_list_to_one_group() {
 }
 
 #[test]
+fn a_search_stays_inside_the_chosen_group() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        desk.search("TAM");
+        assert!(desk.has("Tamm Mari") && desk.has("Tamm Jüri") && desk.has("Tamme Eha"));
+        // The chips are still there while typing; one narrows the results.
+        desk.tap("Kool 21");
+        assert_eq!(desk.app().filter.as_deref(), Some(SCHOOL));
+        assert_eq!(desk.app().query.text, "TAM");
+        assert!(desk.app().keyboard_open, "typing goes on");
+        assert!(desk.has("Tamm Jüri") && !desk.has("Tamm Mari") && !desk.has("Tamme Eha"));
+        // Typing on searches the same group.
+        desk.type_on_keyboard("M");
+        assert!(desk.has("Tamm Jüri") && !desk.has("Tamm Mari"));
+
+        // Someone outside the group is not found in it; one tap searches everyone.
+        desk.tap(strings::CLEAR_SEARCH);
+        assert_eq!(
+            desk.app().filter.as_deref(),
+            Some(SCHOOL),
+            "the group stays"
+        );
+        desk.search("TAMM M");
+        assert!(!desk.has("Tamm Mari") && !desk.has("Tamm Jüri"));
+        desk.tap(strings::SEARCH_EVERYONE);
+        assert_eq!(desk.app().filter, None);
+        assert!(desk.has("Tamm Mari"));
+    }
+}
+
+#[test]
+fn the_list_ends_at_the_keyboard_and_the_si_button_is_clear_of_the_clear_button() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        desk.search("A");
+        let regions = layout::regions(&LayoutInput {
+            screen: Rect::from_min_size(Pos2::ZERO, size),
+            keyboard_open: true,
+            recents_expanded: true,
+            row_height: layout::row_height(desk.app().text_scale()),
+        });
+        let keyboard = regions.keyboard.unwrap();
+        assert_eq!(keyboard.width(), size.x, "the keyboard has the full width");
+        // Every row on screen is whole: none runs under the keys or the strip.
+        let rows: Vec<Rect> = (desk.h.query_all_by_role(egui::Role::Button))
+            .map(|node| node.rect())
+            .filter(|rect| rect.width() == size.x && rect.intersect(regions.list).height() > 0.5)
+            .collect();
+        assert!(rows.len() >= 5, "{} rows", rows.len());
+        for row in rows {
+            assert!(
+                regions.list.contains_rect(row),
+                "{row:?} in {:?}",
+                regions.list
+            );
+        }
+
+        let si = desk
+            .h
+            .get_by_label(&format!("{} –", strings::SI_READER))
+            .rect();
+        let new = desk.h.get_by_label(strings::NEW_SHORT).rect();
+        let clear = desk.h.get_by_label(strings::CLEAR_SEARCH).rect();
+        assert_eq!(si.size(), new.size(), "as big as + Uus");
+        assert!(si.left() - clear.right() >= 24.0, "{clear:?} {si:?}");
+    }
+}
+
+#[test]
 fn registering_takes_the_whole_screen_and_leaving_returns_to_the_list_as_it_was() {
     for size in [LANDSCAPE, PORTRAIT] {
         let mut desk = Desk::new(size, false, &THREE_EVENTS);
@@ -793,28 +866,125 @@ fn registering_takes_the_whole_screen_and_leaving_returns_to_the_list_as_it_was(
         ] {
             assert!(!desk.has(gone), "{gone} is not on the registration screen");
         }
-        // The course, the amount and Save are there without scrolling.
+        // Every field is there without scrolling, and nothing says "more below".
         for label in [
             "1",
             "5",
+            strings::COURSE_UNDECIDED,
+            "N35",
+            strings::PAYMENT_CASH,
+            strings::PAYMENT_STEBBY,
+            strings::FIX_DATA,
             &format!("{} 2,00 €", strings::TO_PAY),
+            strings::CANCEL,
             &desk.save_label(),
         ] {
             let rect = desk.h.get_by_label(label).rect();
             assert!(screen.contains_rect(rect), "{label} at {rect:?}");
         }
+        assert!(!desk.has(strings::MORE_BELOW));
         desk.tap(strings::BACK);
         assert!(desk.app().panel.is_none());
         assert_eq!(desk.app().filter.as_deref(), Some(TU));
         assert!(desk.has("Tamm Mari") && !desk.has("Aas Aino"));
 
         // And the search with its text, still being typed.
+        desk.tap(strings::ALL);
         desk.search("TAM");
         desk.tap("Tamm Jüri");
         assert!(!desk.has("Tamme Eha"));
         desk.tap(strings::CANCEL);
         assert_eq!(desk.app().query.text, "TAM");
         assert!(desk.app().keyboard_open && desk.has("Tamme Eha"));
+    }
+}
+
+#[test]
+fn every_registration_field_is_on_screen_without_scrolling() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let on_screen = |desk: &Desk, labels: &[&str]| {
+            for label in labels {
+                let rect = desk.h.get_by_label(label).rect();
+                assert!(
+                    screen.contains_rect(rect) && rect.area() > 0.0,
+                    "{label} at {rect:?} in {size:?}"
+                );
+            }
+            assert!(!desk.has(strings::MORE_BELOW), "nothing is below the fold");
+        };
+        let fields = [
+            // Courses, competition groups, payment methods, the voucher payer.
+            "1",
+            "5",
+            strings::COURSE_UNDECIDED,
+            "M40",
+            "Vaba",
+            strings::PAYMENT_CASH,
+            strings::PAYMENT_TRANSFER,
+            strings::PAYMENT_DEBT,
+            strings::PAYMENT_OTHER,
+            strings::PAYMENT_STEBBY,
+            &strings::vouchers_left(1),
+            strings::FIX_DATA,
+            strings::CANCEL,
+        ];
+        // New: a voucher pays for Tamm Jüri.
+        desk.search("TAMM J");
+        desk.tap("Tamm Jüri");
+        on_screen(&desk, &fields);
+        on_screen(
+            &desk,
+            &[&format!("{} 0,00 €", strings::TO_PAY), &desk.save_label()],
+        );
+        desk.tap("4");
+        desk.save();
+
+        // Editing: the same, and the way to remove the registration.
+        desk.tap("Tamm Jüri");
+        on_screen(&desk, &fields[..10]);
+        on_screen(&desk, &[strings::REMOVE_REGISTRATION, strings::FIX_DATA]);
+        // The number pad takes its room from the empty part, not from the fields.
+        desk.tap(&format!("{} 0,00 €", strings::TO_PAY));
+        assert!(desk.app().panel.as_ref().unwrap().pad_rect.is_some());
+        on_screen(&desk, &fields[..10]);
+        on_screen(&desk, &[strings::REMOVE_REGISTRATION]);
+    }
+}
+
+#[test]
+fn fields_that_do_not_fit_say_that_there_are_more_below() {
+    // A new competitor in portrait, the number pad up for the birth year:
+    // the payment method is below the fold.
+    let mut desk = Desk::new(PORTRAIT, false, &THREE_EVENTS);
+    desk.tap(strings::NEW_SHORT);
+    desk.tap("90002");
+    desk.tap(strings::MALE);
+    let pad = desk.app().panel.as_ref().unwrap().pad_rect.unwrap();
+    let below =
+        |desk: &Desk| desk.h.get_by_label(strings::PAYMENT_STEBBY).rect().bottom() > pad.top();
+    assert!(below(&desk) && desk.has(strings::MORE_BELOW));
+    // The cue scrolls there, and goes away at the end.
+    for _ in 0..6 {
+        if !desk.has(strings::MORE_BELOW) {
+            break;
+        }
+        desk.tap(strings::MORE_BELOW);
+        desk.steps(8);
+    }
+    assert!(!below(&desk) && !desk.has(strings::MORE_BELOW));
+
+    // Landscape shows the same form whole.
+    let mut desk = Desk::landscape();
+    desk.tap(strings::NEW_SHORT);
+    desk.tap("90002");
+    desk.tap(strings::MALE);
+    assert!(!desk.has(strings::MORE_BELOW));
+    let screen = Rect::from_min_size(Pos2::ZERO, LANDSCAPE);
+    for label in [strings::BIRTH_YEAR, "5", "M21", strings::PAYMENT_STEBBY] {
+        let rect = desk.h.get_by_label(label).rect();
+        assert!(screen.contains_rect(rect), "{label} at {rect:?}");
     }
 }
 
@@ -1982,7 +2152,7 @@ fn toast(desk: &Desk) -> Option<&str> {
 }
 
 #[test]
-fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
+fn an_si_card_opens_its_owner_and_waits_while_someone_is_being_registered() {
     let mut desk = Desk::landscape();
     let chip = |card: &str| format!("{} {card}", strings::SI_READER);
     assert!(desk.has(&chip("–")), "no reader yet");
@@ -1999,32 +2169,39 @@ fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
     desk.send(Msg::Si(SiEvent::CardRemoved));
     assert_eq!(open_competitor(&desk), Some(MARI));
 
-    // A panel nobody touched gives way to the next card; here the same one again.
+    // While someone is being registered a card changes nothing on that
+    // screen and says nothing: it waits on the SI button of the main screen.
     desk.tap(strings::CANCEL);
     desk.scroll_to("Kask Peeter");
-    desk.tap("Kask Peeter");
-    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
-    assert_eq!(open_competitor(&desk), Some(MARI));
-
-    // Unsaved input stays: the card waits on the chip and a toast says whose it is.
-    desk.tap(strings::CANCEL);
-    desk.tap("Kask Peeter");
-    desk.tap("3");
-    desk.send(Msg::Si(SiEvent::Card(8_001_234)));
-    assert_eq!(open_competitor(&desk), Some(PEETER));
-    assert_eq!(
-        toast(&desk),
-        Some("SI-kaart ootab: Tamm Mari. Salvesta või loobu enne.")
-    );
-    desk.save();
-    assert_eq!(
-        course_of(desk.registration(PEETER)),
-        Some("ev-today-c3"),
-        "the choice was still there"
-    );
-    desk.tap(&chip("8001234"));
-    assert_eq!(open_competitor(&desk), Some(MARI));
-    desk.tap(strings::CANCEL);
+    for touched in [false, true] {
+        desk.tap("Kask Peeter");
+        if touched {
+            desk.tap("3");
+        }
+        desk.h.state_mut().toast = None;
+        desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+        assert_eq!(open_competitor(&desk), Some(PEETER), "touched: {touched}");
+        assert_eq!(toast(&desk), None, "nothing over the registration");
+        assert!(desk.app().si_waiting && !desk.has(&chip("8001234")));
+        if touched {
+            desk.save();
+            assert_eq!(
+                course_of(desk.registration(PEETER)),
+                Some("ev-today-c3"),
+                "the choice was still there"
+            );
+        } else {
+            desk.tap(strings::BACK);
+        }
+        // Back at the list the button holds the card; a tap opens its owner.
+        desk.tap(&chip("8001234"));
+        assert_eq!(open_competitor(&desk), Some(MARI));
+        assert!(!desk.app().si_waiting);
+        // Her own card, read again: nothing is left waiting for later.
+        desk.send(Msg::Si(SiEvent::Card(8_001_234)));
+        assert!(!desk.app().si_waiting);
+        desk.tap(strings::CANCEL);
+    }
 
     // Nobody has this card: the number goes to the search.
     desk.send(Msg::Si(SiEvent::Card(555)));
@@ -2035,6 +2212,31 @@ fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
         !desk.has(&strings::add_with_code("555")),
         "a card number is not a code to add someone under"
     );
+    // A card two people have: both are listed, whatever group was chosen,
+    // for a fresh read and for a tap on the button after a registration.
+    desk.tap(strings::CLEAR_SEARCH);
+    desk.tap("TÜ");
+    desk.send(Msg::Si(SiEvent::Card(SHARED_CARD)));
+    let shared = |desk: &Desk| {
+        assert_eq!(open_competitor(desk), None);
+        assert_eq!(desk.app().query.text, SHARED_CARD.to_string());
+        assert_eq!(desk.app().filter, None, "everyone is searched");
+        assert!(desk.has("Tamm Jüri") && desk.has("Õunapuu Ülle"));
+    };
+    shared(&desk);
+    assert_eq!(
+        toast(&desk),
+        Some(strings::si_card_shared(SHARED_CARD).as_str())
+    );
+    desk.tap(strings::CLEAR_SEARCH);
+    desk.tap("Kool 21");
+    desk.tap("Tamm Jüri");
+    desk.send(Msg::Si(SiEvent::Card(SHARED_CARD)));
+    assert_eq!(open_competitor(&desk), Some(JYRI));
+    desk.tap(strings::CANCEL);
+    desk.tap(&chip(&SHARED_CARD.to_string()));
+    shared(&desk);
+
     // A card that only starts like someone's is not theirs.
     desk.send(Msg::Si(SiEvent::Card(800_123)));
     assert_eq!(
@@ -2187,13 +2389,14 @@ fn shots_screens(size: Vec2, suffix: &str) {
     shot(&mut desk.h, &name("registrations"));
     desk.tap(strings::BACK);
 
-    // A card read over unsaved input waits on the SI chip.
+    // A card read during a registration waits on the SI button of the list.
     desk.search("KASK");
     desk.tap("Kask Peeter");
     desk.tap("3");
+    desk.h.state_mut().toast = None;
     desk.send(Msg::Si(SiEvent::Card(8_001_234)));
-    shot(&mut desk.h, &name("si_waiting"));
     desk.tap(strings::CANCEL);
+    shot(&mut desk.h, &name("si_waiting"));
     desk.tap(strings::CLEAR_SEARCH);
     desk.send(Msg::Si(SiEvent::Card(555)));
     shot(&mut desk.h, &name("si_unknown"));

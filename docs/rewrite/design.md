@@ -98,6 +98,8 @@ Decisions on the points that report left open:
 
 **Changed after the owner's review and a user survey (2026-12-27); this overrides `research/06-ux.md` where they differ.** Registering a person is its own full screen: the list is not shown beside or behind it, and going back returns to the list as it was. The letter index is removed (nobody used it). Rows are not colour-coded; the payment group's name is shown on the row as a tag. Search is the dominant control. The look is plain Material, like the old app: white surfaces, near-black primary, a table with column headers.
 
+Second round (same day): the group filters stay visible while searching and the search runs inside the selected group. Recent registrations are one compact strip under the list in both orientations (last 4, the last-2/3/4 totals, "Vaata kõiki"); there is no side column. The registration screen shows every field without scrolling at the default text size; where it must scroll it shows a permanent scrollbar and a "more below" cue. An SI card read while a registration is open shows nothing and waits on the SI button; a card with one owner opens that person, a card with several owners or none fills the search. Info pages are not used in practice and get no further work.
+
 Specified in `research/06-ux.md`: layouts for both orientations, a docked registration panel instead of pop-ups, the in-app keyboard, colours, sizes and the Estonian string table.
 
 ### 3.7 Keyboard

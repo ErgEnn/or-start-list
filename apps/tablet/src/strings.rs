@@ -19,6 +19,10 @@ pub const KB_CLEAR: &str = "Tühjenda";
 pub const KB_HIDE: &str = "Peida";
 pub const KB_BACKSPACE: &str = "Kustuta";
 pub const SEE_ALL: &str = "Vaata kõiki";
+/// Nothing found in the selected group: search everyone instead.
+pub const SEARCH_EVERYONE: &str = "Otsi kõigi hulgast";
+/// On the registration screen: there are more fields below.
+pub const MORE_BELOW: &str = "Veel välju allpool";
 pub const RECENTS_EMPTY: &str = "Registreerimisi veel pole.";
 pub const COMPETITOR_DATA: &str = "Võistleja andmed";
 pub const EOL_CODE: &str = "EOL kood";
@@ -297,15 +301,7 @@ pub fn method_total(method: &str, count: usize, amount: &str) -> String {
     format!("{method}: {count} tk · {amount}")
 }
 
-/// A card was read over unsaved input. `owner` is who holds it, when one
-/// person does. Toasts are one line: keep these short.
-pub fn si_card_waiting(card: u32, owner: Option<&str>) -> String {
-    match owner {
-        Some(name) => format!("SI-kaart ootab: {name}. Salvesta või loobu enne."),
-        None => format!("SI-kaart {card} ootab. Salvesta või loobu enne."),
-    }
-}
-
+// Toasts are one line: keep these short.
 pub fn si_card_unknown(card: u32) -> String {
     format!("SI {card}: selle kaardiga võistlejat ei leitud.")
 }

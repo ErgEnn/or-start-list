@@ -146,7 +146,7 @@ pub struct App {
     next_token: u64,
     /// The row to tint green, and since when.
     pub(crate) just_saved: Option<(String, Option<f64>)>,
-    pub(crate) hits: Option<(String, u64, Hits)>,
+    pub(crate) hits: Option<(String, Option<String>, u64, Hits)>,
     /// For this revision: the tagged payment groups (name, colour) and which
     /// of them each listed person shows.
     #[allow(clippy::type_complexity)]
@@ -464,9 +464,10 @@ impl App {
             .collect()
     }
 
-    /// A card was read, or the SI chip holding one was tapped: open its owner.
-    /// Over unsaved input in the panel, or away from the main screen, the card
-    /// waits on the chip instead.
+    /// A card was read, or the SI button holding one was tapped. One owner:
+    /// their registration opens. Several, or none: the number goes to the
+    /// search. While someone is being registered, or away from the main
+    /// screen, nothing moves and nothing is said: the card waits on the button.
     pub(crate) fn read_card(&mut self, number: u32) {
         self.si_card = Some(number);
         self.si_waiting = true;
@@ -477,20 +478,18 @@ impl App {
             return;
         }
         let owners = self.card_owners(number);
-        if self.panel.as_ref().is_some_and(Panel::dirty) {
-            let owner = match owners.as_slice() {
-                [id] => Some(self.display_name(id)),
-                _ => None,
-            };
-            return self.notify(strings::si_card_waiting(number, owner.as_deref()));
+        if let Some(panel) = &self.panel {
+            // The card of the person on the screen has nothing to wait for.
+            self.si_waiting = owners != [panel.draft.competitor_id().trim()];
+            return;
         }
         self.si_waiting = false;
         if let [id] = owners.as_slice() {
             return self.open_competitor(id);
         }
-        // Nobody, or several: the number goes to the search, selected, so the
-        // name typed next replaces it.
-        self.panel = None;
+        // The number goes to the search of everyone, selected, so the name
+        // typed next replaces it.
+        self.filter = None;
         self.keyboard_open = false;
         self.query = Query {
             text: number.to_string(),

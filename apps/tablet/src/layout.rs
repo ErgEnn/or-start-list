@@ -6,15 +6,16 @@ use egui::{Rect, Vec2, pos2};
 pub const CHIPS_ROW: f32 = 56.0;
 pub const RECENTS_HEADER: f32 = 40.0;
 pub const RECENTS_ROW: f32 = 44.0;
-/// Rows of recents shown under the list in portrait while expanded.
-pub const RECENTS_ROWS_PORTRAIT: f32 = 4.0;
+/// The recents strip lists this many registrations: one column in portrait, two in landscape.
+pub const RECENTS_SHOWN: usize = 4;
 /// Pinned footer of the registration panel (Loobu / Salvesta).
 pub const PANEL_FOOTER: f32 = 80.0;
 /// The column titles above the list.
 pub const TABLE_HEADER: f32 = 40.0;
 pub const KEYBOARD_MAX_WIDTH: f32 = 900.0;
+const KEYBOARD_MIN_HEIGHT: f32 = 276.0;
 
-/// Two columns (list left, recents right) or one.
+/// Wide enough for two columns on the registration screen and two columns of recents.
 pub fn is_landscape(size: Vec2) -> bool {
     size.x >= 1.2 * size.y && size.x >= 1000.0
 }
@@ -25,7 +26,9 @@ pub fn row_height(s: f32) -> f32 {
 }
 
 pub fn keyboard_height(window_height: f32) -> f32 {
-    (0.40 * window_height).clamp(276.0, 340.0).round()
+    (0.40 * window_height)
+        .clamp(KEYBOARD_MIN_HEIGHT, 340.0)
+        .round()
 }
 
 /// The setup screen's keyboard: across the bottom of the window.
@@ -38,25 +41,26 @@ pub fn setup_keyboard(screen: Rect) -> Rect {
 pub struct LayoutInput {
     pub screen: Rect,
     pub keyboard_open: bool,
-    pub query_empty: bool,
-    /// Portrait only: the user's choice for the recents strip while the keyboard is hidden.
+    /// The user's choice for the recents strip while the keyboard is hidden.
     pub recents_expanded: bool,
+    /// [`row_height`] at the text scale in use: under the keyboard the list
+    /// ends on a whole row.
+    pub row_height: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Regions {
     pub landscape: bool,
-    /// Browse mode: query empty and keyboard hidden. Otherwise search mode,
-    /// where the chips give their space to the list.
-    pub browse: bool,
     pub header: Rect,
     pub search: Rect,
-    pub chips: Option<Rect>,
+    /// The group filters: also there while searching, which they narrow.
+    pub chips: Rect,
     pub table_header: Rect,
     pub list: Rect,
-    /// Full width of its column; the keys are centred in it, at most 900 wide.
+    /// Full width; the keys are centred in it, at most 900 wide.
     pub keyboard: Option<Rect>,
-    /// Recents: the right column in landscape, the strip under the list in portrait.
+    /// The recents strip under the list. One line while the keyboard is open;
+    /// nothing at all in landscape, where the list needs the height.
     pub dock: Rect,
 }
 
@@ -67,10 +71,14 @@ impl Regions {
     }
 }
 
+/// Columns of the expanded recents strip.
+pub fn recents_columns(landscape: bool) -> usize {
+    if landscape { 2 } else { 1 }
+}
+
 pub fn regions(input: &LayoutInput) -> Regions {
     let size = input.screen.size();
     let landscape = is_landscape(size);
-    let browse = input.query_empty && !input.keyboard_open;
     let (header_h, search_h) = if size.y < 760.0 {
         (48.0, 64.0)
     } else {
@@ -79,37 +87,38 @@ pub fn regions(input: &LayoutInput) -> Regions {
 
     let mut rest = input.screen;
     let header = take_top(&mut rest, header_h);
-    let mut dock = Rect::NOTHING;
-    if landscape {
-        let width = (0.30 * size.x).clamp(360.0, 460.0).round();
-        dock = Rect::from_min_max(pos2(rest.right() - width, rest.top()), rest.max);
-        rest.max.x = dock.left();
-    }
     let search = take_top(&mut rest, search_h);
-    let chips = browse.then(|| take_top(&mut rest, CHIPS_ROW));
+    let chips = take_top(&mut rest, CHIPS_ROW);
     let table_header = take_top(&mut rest, TABLE_HEADER);
 
-    let mut keyboard = None;
-    if landscape {
-        if input.keyboard_open {
-            keyboard = Some(take_bottom(&mut rest, keyboard_height(size.y)));
-        }
+    let recents = if !input.keyboard_open && input.recents_expanded {
+        let rows = RECENTS_SHOWN.div_ceil(recents_columns(landscape));
+        RECENTS_HEADER + rows as f32 * RECENTS_ROW
+    } else if input.keyboard_open && landscape {
+        0.0
     } else {
-        if input.keyboard_open {
-            keyboard = Some(take_bottom(&mut rest, keyboard_height(size.y)));
+        RECENTS_ROW
+    };
+    let keyboard = input.keyboard_open.then(|| {
+        // The keyboard gives or takes part of a row, so that the list ends on
+        // a whole one instead of a row cut in half at the keys.
+        let mut height = keyboard_height(size.y);
+        let list = rest.height() - recents - height;
+        let row = input.row_height.max(1.0);
+        let cut = list.rem_euclid(row);
+        if list > 0.0 && cut > 0.0 {
+            if height - (row - cut) >= KEYBOARD_MIN_HEIGHT {
+                height -= row - cut;
+            } else {
+                height += cut;
+            }
         }
-        let expanded = input.recents_expanded && !input.keyboard_open;
-        let recents = if expanded {
-            RECENTS_HEADER + RECENTS_ROWS_PORTRAIT * RECENTS_ROW
-        } else {
-            RECENTS_ROW
-        };
-        dock = take_bottom(&mut rest, recents);
-    }
+        take_bottom(&mut rest, height)
+    });
+    let dock = take_bottom(&mut rest, recents);
 
     Regions {
         landscape,
-        browse,
         header,
         search,
         chips,
@@ -140,13 +149,17 @@ mod tests {
     use super::*;
     use egui::vec2;
 
-    fn input(w: f32, h: f32, keyboard_open: bool) -> LayoutInput {
+    fn input_at(w: f32, h: f32, keyboard_open: bool, s: f32) -> LayoutInput {
         LayoutInput {
             screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)),
             keyboard_open,
-            query_empty: true,
             recents_expanded: true,
+            row_height: row_height(s),
         }
+    }
+
+    fn input(w: f32, h: f32, keyboard_open: bool) -> LayoutInput {
+        input_at(w, h, keyboard_open, 1.5)
     }
 
     #[test]
@@ -175,42 +188,40 @@ mod tests {
     #[test]
     fn landscape_keyboard_hidden() {
         let r = regions(&input(1280.0, 800.0, false));
-        assert!(r.landscape && r.browse);
+        assert!(r.landscape);
         assert_eq!(
             r.header,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 56.0))
         );
-        assert_eq!(
-            r.dock,
-            Rect::from_min_max(pos2(896.0, 56.0), pos2(1280.0, 800.0))
-        );
+        // Everything is as wide as the window: no side column.
         assert_eq!(
             r.search,
-            Rect::from_min_max(pos2(0.0, 56.0), pos2(896.0, 136.0))
+            Rect::from_min_max(pos2(0.0, 56.0), pos2(1280.0, 136.0))
         );
-        assert_eq!(r.chips.unwrap().height(), 56.0);
+        assert_eq!(r.chips.height(), 56.0);
         assert_eq!(r.table_header.height(), 40.0);
         assert_eq!(
             r.list,
-            Rect::from_min_max(pos2(0.0, 232.0), pos2(896.0, 800.0))
+            Rect::from_min_max(pos2(0.0, 232.0), pos2(1280.0, 672.0))
+        );
+        // Four recents in two columns under a header.
+        assert_eq!(
+            r.dock,
+            Rect::from_min_max(pos2(0.0, 672.0), pos2(1280.0, 800.0))
         );
         assert_eq!(r.keyboard, None);
     }
 
     #[test]
-    fn landscape_keyboard_shown_sits_under_the_list_only() {
+    fn landscape_keyboard_takes_the_full_width_and_the_recents_give_way() {
         let r = regions(&input(1280.0, 800.0, true));
-        assert!(!r.browse);
-        assert_eq!(r.chips, None);
-        assert_eq!(r.list.height(), 304.0);
-        let keyboard = r.keyboard.unwrap();
+        assert_eq!(r.chips.height(), 56.0, "the filters stay");
+        assert_eq!(r.dock.height(), 0.0);
         assert_eq!(
-            keyboard,
-            Rect::from_min_max(pos2(0.0, 480.0), pos2(896.0, 800.0))
+            r.keyboard.unwrap(),
+            Rect::from_min_max(pos2(0.0, 512.0), pos2(1280.0, 800.0))
         );
-        // The right column is never covered.
-        assert_eq!(r.dock.height(), 744.0);
-        assert!(keyboard.right() <= r.dock.left());
+        assert_eq!(r.list.height(), 5.0 * 56.0);
     }
 
     #[test]
@@ -224,43 +235,26 @@ mod tests {
         assert_eq!(r.dock.height(), 216.0);
 
         let r = regions(&input(800.0, 1280.0, true));
-        assert_eq!(r.list.height(), 720.0);
+        assert_eq!(r.list.height(), 12.0 * 56.0);
         assert_eq!(r.dock.height(), 44.0, "recents collapse to one line");
-        assert_eq!(r.keyboard.unwrap().height(), 340.0);
+        assert_eq!(r.keyboard.unwrap().height(), 332.0);
         assert_eq!(r.keyboard.unwrap().bottom(), 1280.0);
     }
 
     #[test]
-    fn visible_rows_table() {
-        // (s, portrait hidden, portrait keyboard, landscape hidden, landscape keyboard)
-        let table = [
-            (1.0, 17, 15, 11, 6),
-            (1.25, 16, 14, 11, 6),
-            (1.5, 14, 12, 10, 5),
-            (2.0, 12, 10, 8, 4),
-            (2.5, 10, 8, 6, 3),
-        ];
-        for (s, ph, pk, lh, lk) in table {
-            assert_eq!(
-                regions(&input(800.0, 1280.0, false)).visible_rows(s),
-                ph,
-                "s = {s}"
-            );
-            assert_eq!(
-                regions(&input(800.0, 1280.0, true)).visible_rows(s),
-                pk,
-                "s = {s}"
-            );
-            assert_eq!(
-                regions(&input(1280.0, 800.0, false)).visible_rows(s),
-                lh,
-                "s = {s}"
-            );
-            assert_eq!(
-                regions(&input(1280.0, 800.0, true)).visible_rows(s),
-                lk,
-                "s = {s}"
-            );
+    fn the_list_ends_on_a_whole_row_at_the_keyboard() {
+        for (w, h) in [(1280.0, 800.0), (800.0, 1280.0), (1280.0, 720.0)] {
+            for s in [1.0, 1.25, 1.5, 2.0, 2.5] {
+                let r = regions(&input_at(w, h, true, s));
+                let rows = r.list.height() / row_height(s);
+                assert_eq!(rows.fract(), 0.0, "{w}×{h} s = {s}: {rows} rows");
+                assert!(rows >= 2.0, "{w}×{h} s = {s}: {rows} rows");
+                let keyboard = r.keyboard.unwrap().height();
+                assert!(
+                    (KEYBOARD_MIN_HEIGHT..=340.0 + row_height(s)).contains(&keyboard),
+                    "{w}×{h} s = {s}: keyboard {keyboard}"
+                );
+            }
         }
     }
 
@@ -269,26 +263,15 @@ mod tests {
         let r = regions(&input(1280.0, 720.0, true));
         assert_eq!(r.header.height(), 48.0);
         assert_eq!(r.search.height(), 64.0);
-        assert_eq!(r.keyboard.unwrap().height(), 288.0);
-        assert_eq!(r.visible_rows(1.5), 5);
     }
 
     #[test]
-    fn right_column_width_is_clamped() {
-        let width = |w: f32, h: f32| regions(&input(w, h, false)).dock.width();
-        assert_eq!(width(1280.0, 800.0), 384.0);
-        assert_eq!(width(1024.0, 768.0), 360.0);
-        assert_eq!(width(1920.0, 1080.0), 460.0);
-    }
-
-    #[test]
-    fn search_mode_without_keyboard_still_hides_chips() {
-        let mut i = input(1280.0, 800.0, false);
-        i.query_empty = false;
-        let r = regions(&i);
-        assert!(!r.browse);
-        assert_eq!(r.chips, None);
-        assert_eq!(r.list.height(), 624.0);
+    fn a_collapsed_strip_is_one_line_in_both_orientations() {
+        for (w, h) in [(1280.0, 800.0), (800.0, 1280.0)] {
+            let mut i = input(w, h, false);
+            i.recents_expanded = false;
+            assert_eq!(regions(&i).dock.height(), RECENTS_ROW);
+        }
     }
 
     #[test]
@@ -305,7 +288,7 @@ mod tests {
                 let parts = [
                     Some(r.header),
                     Some(r.search),
-                    r.chips,
+                    Some(r.chips),
                     Some(r.table_header),
                     Some(r.list),
                     r.keyboard,
