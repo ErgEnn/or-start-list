@@ -5,7 +5,7 @@
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use or_core::text::{collation_key, fold, jump_prefix};
+use or_core::text::{collation_key, fold};
 use serde_json::{Value, json};
 
 use crate::icons::{self, Icon};
@@ -17,8 +17,8 @@ use crate::theme::{
     self, CHROME_FONT, CHROME_SCALE, GAP, PAD, SECTION_GAP, color, regular, semibold,
 };
 use crate::widgets::{
-    self, ButtonKind, CourseOption, Header, HeaderAction, JumpAction, Marks, RowData, RowState,
-    SearchAction, SiState, SyncState, region,
+    self, ButtonKind, CourseOption, Header, HeaderAction, Marks, RowData, RowState, SearchAction,
+    SiState, SyncState, region,
 };
 
 const SEARCH_LIMIT: usize = 50;
@@ -252,12 +252,6 @@ pub struct Gallery {
     filtered: Vec<usize>,
     results: Vec<usize>,
     results_for: String,
-    letters: Vec<String>,
-    /// Second quick-jump level: the chosen letter.
-    jump_letter: Option<usize>,
-    jump_target: String,
-    scroll_to_row: Option<usize>,
-    sheet_height: f32,
     toast_since: Option<f64>,
     keyboard: KeyboardState,
     numpad: KeyboardState,
@@ -271,12 +265,6 @@ pub struct Gallery {
 impl Default for Gallery {
     fn default() -> Self {
         let directory = Directory::new();
-        let mut letters: Vec<String> = directory
-            .surnames
-            .iter()
-            .filter_map(|name| jump_prefix(name, 1))
-            .collect();
-        letters.dedup();
         Self {
             page: Page::Main,
             text_scale: 1.5,
@@ -295,11 +283,6 @@ impl Default for Gallery {
             filtered: Vec::new(),
             results: Vec::new(),
             results_for: String::new(),
-            letters,
-            jump_letter: None,
-            jump_target: String::new(),
-            scroll_to_row: None,
-            sheet_height: 640.0,
             toast_since: None,
             keyboard: KeyboardState::default(),
             numpad: KeyboardState::default(),
@@ -339,13 +322,22 @@ impl Gallery {
         let s = self.text_scale;
         let screen = ui.max_rect();
         let landscape = layout::is_landscape(screen.size());
+        if let Some(index) = self.panel {
+            // Registering takes the whole screen.
+            self.registration_panel(ui, screen, index, s);
+            return self.toast(ui, screen);
+        }
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open,
             query_empty: self.query.text.is_empty(),
             recents_expanded: self.recents_expanded,
-            sheet_height: (!landscape && self.panel.is_some()).then_some(self.sheet_height),
         });
+        ui.painter().rect_filled(
+            Rect::from_min_max(regions.search.min, regions.list.max),
+            0,
+            color::SURFACE,
+        );
 
         for action in keyboard::hardware_keys(ui) {
             self.query.apply(action);
@@ -377,7 +369,8 @@ impl Gallery {
         if let Some(chips) = regions.chips {
             self.chips_row(ui, chips);
         }
-        self.list(ui, &regions, s);
+        widgets::list_header(ui, regions.table_header, s);
+        self.list(ui, regions.list, s);
 
         if let Some(rect) = regions.keyboard {
             for action in keyboard::keyboard(ui, rect, KeyLayout::Search, &mut self.keyboard) {
@@ -388,31 +381,22 @@ impl Gallery {
             }
         }
 
-        if !landscape && self.panel.is_some() {
-            // The list stays visible behind the sheet, dimmed and inert.
-            let dimmed = Rect::from_min_max(regions.search.min, regions.list.max);
-            widgets::tap_target(ui, dimmed, Sense::click_and_drag());
-            ui.painter()
-                .rect_filled(dimmed, 0, Color32::from_white_alpha(140));
-        }
-        match self.panel {
-            Some(index) => self.registration_panel(ui, regions.dock, index, landscape, s),
-            None if landscape => recents_column(ui, regions.dock, s),
-            None => {
-                if recents_strip(ui, regions.dock, s) {
-                    self.recents_expanded = !self.recents_expanded;
-                }
-            }
+        if landscape {
+            recents_column(ui, regions.dock, s);
+        } else if recents_strip(ui, regions.dock, s) {
+            self.recents_expanded = !self.recents_expanded;
         }
 
         self.toast(ui, regions.list);
     }
 
     fn search_row(&mut self, ui: &mut Ui, rect: Rect) {
-        let inner = rect.shrink2(vec2(GAP, (rect.height() - theme::TOUCH_MIN) / 2.0));
+        let inner = rect
+            .shrink2(vec2(PAD, 12.0))
+            .with_max_y(rect.bottom() - 8.0);
         region(ui, "search", inner, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let size = vec2(104.0, inner.height());
+                let size = vec2(112.0, inner.height());
                 if widgets::button(
                     ui,
                     size,
@@ -454,7 +438,7 @@ impl Gallery {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        ui.add_space(GAP);
+                        ui.add_space(PAD);
                         let mut chosen = self.filter;
                         if widgets::chip(ui, CHROME_SCALE, None, strings::ALL, chosen == 0)
                             .clicked()
@@ -477,7 +461,6 @@ impl Gallery {
                         ui.add_space(GAP);
                         if chosen != self.filter {
                             self.filter = chosen;
-                            self.jump_letter = None;
                             self.filtered = (0..self.directory.len())
                                 .filter(|&index| {
                                     chosen > 0 && Directory::group(index) == Some(chosen - 1)
@@ -489,40 +472,12 @@ impl Gallery {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, regions: &layout::Regions, s: f32) {
+    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32) {
         if self.results_for != self.query.text {
             self.results = self.directory.search(&self.query.text);
             self.results_for.clone_from(&self.query.text);
         }
         let searching = !self.query.text.is_empty();
-        // Quick-jump works on the full alphabetical list only.
-        let jump = regions.browse && self.filter == 0;
-        let second_level: Vec<String> = match self.jump_letter {
-            Some(letter) if jump => {
-                let mut prefixes: Vec<String> = (self.directory.surnames.iter())
-                    .filter(|name| {
-                        jump_prefix(name, 1).as_deref() == Some(self.letters[letter].as_str())
-                    })
-                    .filter_map(|name| jump_prefix(name, 2))
-                    .map(|prefix| title_case(&prefix))
-                    .collect();
-                prefixes.dedup();
-                prefixes
-            }
-            _ => Vec::new(),
-        };
-        let cells: Vec<&str> = if self.jump_letter.is_some() {
-            second_level.iter().map(String::as_str).collect()
-        } else {
-            self.letters.iter().map(String::as_str).collect()
-        };
-        let back = jump && self.jump_letter.is_some();
-        let (rows_rect, jump_rect) = if jump {
-            layout::split_quick_jump(regions.list, cells.len() + usize::from(back))
-        } else {
-            (regions.list, Rect::NOTHING)
-        };
-
         let total = if searching {
             self.results.len().min(SEARCH_LIMIT)
         } else if self.filter > 0 {
@@ -547,13 +502,10 @@ impl Gallery {
             ui.painter().rect_filled(rows_rect, 0, color::SURFACE);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             // Browse and search keep separate scroll positions: clearing the query restores the list where it was.
-            let mut area = ScrollArea::vertical()
+            let area = ScrollArea::vertical()
                 .id_salt(searching)
                 .auto_shrink(false)
                 .scroll_source(ScrollSource::ALL);
-            if let Some(row) = self.scroll_to_row.take() {
-                area = area.vertical_scroll_offset(row as f32 * row_height);
-            }
             area.show_rows(ui, row_height, total + 1, |ui, range| {
                 for position in range {
                     if position == total {
@@ -578,26 +530,20 @@ impl Gallery {
                         } else {
                             marks.first_name = query_chars;
                         }
-                    } else if !self.jump_target.is_empty()
-                        && fold(person.last_name).starts_with(&self.jump_target)
-                    {
-                        marks.last_name = self.jump_target.chars().count();
                     }
                     let row = RowData {
                         eol: &person.eol,
                         last_name: person.last_name,
                         first_name: person.first_name,
-                        birth_year: if searching { &person.birth_year } else { "" },
-                        club: if searching { person.club } else { "" },
+                        birth_year: &person.birth_year,
+                        club: person.club,
                         si: "",
-                        group_color: person.group.map(|group| GROUPS[group].1),
+                        group: person
+                            .group
+                            .map(|group| (GROUPS[group].0, Some(GROUPS[group].1))),
                         registered: person.registered,
                         marks,
-                        state: if self.panel == Some(index) {
-                            RowState::Open
-                        } else {
-                            RowState::Normal
-                        },
+                        state: RowState::Normal,
                     };
                     if widgets::list_row(ui, s, &row).clicked() {
                         opened = Some(index);
@@ -608,32 +554,6 @@ impl Gallery {
         if let Some(index) = opened {
             self.panel = Some(index);
             self.keyboard_open = false;
-        }
-
-        if jump {
-            let active = None;
-            match widgets::quick_jump(ui, jump_rect, &cells, back, active) {
-                Some(JumpAction::Back) => {
-                    self.jump_letter = None;
-                    self.jump_target.clear();
-                }
-                Some(JumpAction::Cell(cell)) => {
-                    let prefix = fold(cells[cell]);
-                    if let Some(surname) = self
-                        .directory
-                        .folded_surnames
-                        .iter()
-                        .position(|name| name.starts_with(&prefix))
-                    {
-                        self.scroll_to_row = Some(surname * self.directory.first_names.len());
-                    }
-                    if self.jump_letter.is_none() {
-                        self.jump_letter = Some(cell);
-                    }
-                    self.jump_target = prefix;
-                }
-                None => {}
-            }
         }
     }
 
@@ -655,32 +575,16 @@ impl Gallery {
         }
     }
 
-    /// The registration panel: right column in landscape, bottom sheet in portrait.
-    fn registration_panel(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        index: usize,
-        landscape: bool,
-        s: f32,
-    ) {
+    /// A stand-in for the registration screen (`panel` is the real one): the
+    /// same widgets in one column.
+    fn registration_panel(&mut self, ui: &mut Ui, screen: Rect, index: usize, s: f32) {
         let person = self.directory.person(index);
         let f = theme::content_size(s);
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, 0, color::SURFACE);
-        if landscape {
-            painter.vline(
-                rect.left() + 0.5,
-                rect.y_range(),
-                Stroke::new(1.0, color::LINE),
-            );
-        } else {
-            painter.hline(
-                rect.x_range(),
-                rect.top() + 1.0,
-                Stroke::new(2.0, color::LINE_STRONG),
-            );
-        }
+        painter.rect_filled(screen, 0, color::SURFACE);
+        let (bar, rect) = screen.split_top_bottom_at_y(screen.top() + 56.0);
+        let mut close = widgets::page_header(ui, bar, strings::REGISTRATION, true);
+        let rect = rect.shrink2(vec2(((rect.width() - 820.0) / 2.0).max(0.0), 0.0));
 
         let note_height = if self.wrong_date { 28.0 } else { 0.0 };
         let footer = Rect::from_min_max(
@@ -689,13 +593,11 @@ impl Gallery {
         );
         let top = Rect::from_min_max(rect.min, pos2(rect.right(), footer.top()));
 
-        let mut close = false;
-        let mut content_height = 0.0;
         region(ui, "panel", top.shrink2(vec2(PAD, 0.0)), |ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
             ui.add_space(GAP);
             // Who: name, then the facts staff check against the person in front of them.
-            let name_width = ui.available_width() - 56.0;
+            let name_width = ui.available_width();
             let wrapped = |ui: &mut Ui, mut job: LayoutJob, width: f32| {
                 job.wrap.max_width = width;
                 let galley = ui.painter().layout_job(job);
@@ -745,17 +647,14 @@ impl Gallery {
                 }
                 widgets::badge(ui, s, None, Some(Icon::Drop), strings::WATERPROOF_MAP);
             });
-            let line = ui.cursor().top();
-            painter.hline(rect.x_range(), line, Stroke::new(1.0, color::LINE));
-            let head_height = line - top.top();
 
-            let body = ScrollArea::vertical()
+            ScrollArea::vertical()
                 .auto_shrink(false)
                 .scroll_source(ScrollSource::ALL)
                 .show(ui, |ui| {
                     ui.add_space(PAD);
                     widgets::section_label(ui, strings::COURSE, None);
-                    widgets::course_grid(ui, s, &COURSES, &mut self.course);
+                    widgets::course_grid(ui, s, 0.0, &COURSES, &mut self.course);
 
                     ui.add_space(SECTION_GAP - GAP);
                     widgets::section_label(ui, strings::COMPETITION_GROUP, None);
@@ -824,15 +723,7 @@ impl Gallery {
                         color::INK_900,
                     );
                 });
-            content_height = head_height + body.content_size.y;
         });
-
-        let close_rect = Rect::from_min_size(
-            pos2(rect.right() - 60.0, rect.top() + 4.0),
-            Vec2::splat(56.0),
-        );
-        close |= widgets::icon_button(ui, close_rect, Icon::Close, strings::CLOSE, color::INK_700)
-            .clicked();
 
         region(ui, "panel-footer", footer, |ui| {
             ui.painter().hline(
@@ -904,12 +795,6 @@ impl Gallery {
             });
         });
 
-        // Portrait: the sheet is as tall as its content; known one frame late.
-        let wanted = (content_height + PANEL_FOOTER + note_height).round();
-        if !landscape && (wanted - self.sheet_height).abs() > 0.5 {
-            self.sheet_height = wanted;
-            ui.ctx().request_repaint();
-        }
         if close {
             self.panel = None;
             self.keyboard_open = !self.query.text.is_empty() && !self.query.stale;
@@ -1099,7 +984,7 @@ impl Gallery {
         widgets::section_label(ui, strings::COURSE, Some(strings::COURSE_REQUIRED));
         let mut courses = COURSES;
         courses[4].locked = true;
-        widgets::course_grid(ui, s, &courses, &mut self.course);
+        widgets::course_grid(ui, s, 0.0, &courses, &mut self.course);
 
         ui.add_space(PAD);
         widgets::section_label(ui, strings::PAYMENT_METHOD, None);
@@ -1132,7 +1017,7 @@ impl Gallery {
                 eol: "20871",
                 last_name: "Aavik",
                 first_name: "Jüri",
-                group_color: Some(GROUPS[0].1),
+                group: Some((GROUPS[0].0, Some(GROUPS[0].1))),
                 registered: Some("3"),
                 ..Default::default()
             },
@@ -1140,7 +1025,7 @@ impl Gallery {
                 eol: "3310",
                 last_name: "Allik",
                 first_name: "Karl",
-                group_color: Some(GROUPS[1].1),
+                group: Some((GROUPS[1].0, Some(GROUPS[1].1))),
                 ..Default::default()
             },
             RowData {
@@ -1183,7 +1068,7 @@ impl Gallery {
                 eol: "777",
                 last_name: "Šmidt",
                 first_name: "Žanna",
-                state: RowState::Open,
+                state: RowState::Normal,
                 ..Default::default()
             },
             RowData {
@@ -1206,6 +1091,9 @@ impl Gallery {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let top = ui.cursor().top();
+            let (titles, _) =
+                ui.allocate_exact_size(vec2(width, layout::TABLE_HEADER), Sense::hover());
+            widgets::list_header(ui, titles, s);
             for row in &rows {
                 widgets::list_row(ui, s, row);
             }
@@ -1228,27 +1116,22 @@ impl Gallery {
             ("typing", "TAM", false, true),
             ("stale", "TAMM", true, true),
         ] {
-            let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
             region(ui, salt, rect, |ui| {
                 widgets::search_field(ui, rect, query, stale, active)
             });
         }
 
         ui.add_space(PAD);
-        widgets::section_label(ui, "Kiirvalik ja teade", None);
-        let (area, _) = ui.allocate_exact_size(vec2(width, 216.0), Sense::hover());
+        widgets::section_label(ui, "Teade", None);
+        let (rest, _) = ui.allocate_exact_size(vec2(width, 96.0), Sense::hover());
         ui.painter().rect(
-            area,
+            rest,
             0,
             color::SURFACE,
             Stroke::new(1.0, color::LINE),
             egui::StrokeKind::Outside,
         );
-        let cells: Vec<&str> = self.letters.iter().take(8).map(String::as_str).collect();
-        let (rest, jump) = layout::split_quick_jump(area, cells.len() + 1);
-        region(ui, "jump", jump, |ui| {
-            widgets::quick_jump(ui, jump, &cells, true, Some(2))
-        });
         let message = strings::toast_saved("Tamm Mari", "3", &strings::eur(500));
         region(ui, "toast", rest, |ui| {
             widgets::toast(ui, rest, &message, true, 1.0)
@@ -1325,13 +1208,6 @@ fn amount_cents(payment: Option<usize>) -> i64 {
         Some(3) => 200,
         _ => 800,
     }
-}
-
-fn title_case(prefix: &str) -> String {
-    let mut chars = prefix.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_string() + &chars.as_str().to_lowercase()
-    })
 }
 
 /// Landscape: recents fill the right column, running totals as receipt-style lines.
@@ -1418,7 +1294,7 @@ fn recents_strip(ui: &mut Ui, rect: Rect, s: f32) -> bool {
         // Left half: the registration. Right half: the running total it ends.
         let (entry_rect, total_rect) = line.split_left_right_at_fraction(0.6);
         if index == 0 {
-            ui.painter().rect_filled(line, 0, color::PRIMARY_TINT);
+            ui.painter().rect_filled(line, 0, color::SUCCESS_TINT);
         }
         widgets::recents_line(ui, entry_rect, s, *entry, false);
         total += entry.3;

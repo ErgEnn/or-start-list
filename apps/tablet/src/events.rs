@@ -26,9 +26,9 @@ fn event_row(ui: &mut Ui, name: &str, date: &str, today: bool, past: bool, selec
         color::SURFACE
     };
     let outline = if selected {
-        Stroke::new(3.0, color::ACCENT)
+        Stroke::new(2.0, color::ACCENT)
     } else {
-        Stroke::new(2.0, color::LINE_STRONG)
+        theme::outline()
     };
     let painter = ui.painter();
     painter.rect(rect, RADIUS, fill, outline, StrokeKind::Inside);
@@ -75,7 +75,8 @@ impl App {
         }
         // With no event open this is the first screen: the way to the settings.
         let gear = header.with_min_x(header.right() - 56.0);
-        if widgets::icon_button(ui, gear, Icon::Gear, strings::SETTINGS, Color32::WHITE).clicked() {
+        if widgets::icon_button(ui, gear, Icon::Gear, strings::SETTINGS, color::ON_HEADER).clicked()
+        {
             self.confirm_event = None;
             return self.open_settings();
         }

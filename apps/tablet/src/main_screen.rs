@@ -1,11 +1,12 @@
 //! The main screen (docs/rewrite/research/06-ux.md §2): header, search, filter
-//! chips, the list with quick jump, recents, and the docked registration panel.
+//! chips, the list as a table and recents. Registering someone replaces all of
+//! it with the registration screen (`panel`).
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{
     Align, Align2, Color32, Key, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
-use or_core::text::{fold, jump_prefix, tokens};
+use or_core::text::{fold, tokens};
 use or_core::{Filter, RowView, SEARCH_LIMIT};
 use or_store::KeyboardMode;
 use or_sync::{Blocker, Link, SyncStatus};
@@ -18,8 +19,8 @@ use crate::panel::{self, Action};
 use crate::strings;
 use crate::theme::{self, CHROME_FONT, CHROME_SCALE, GAP, PAD, color, regular};
 use crate::widgets::{
-    self, ButtonKind, Header, HeaderAction, JumpAction, Marks, RecentsAction, RowData, RowState,
-    SearchAction, SiState, SyncState, region,
+    self, ButtonKind, Header, HeaderAction, Marks, RecentsAction, RowData, RowState, SearchAction,
+    SiState, SyncState, region,
 };
 
 /// How long a saved row stays tinted.
@@ -31,25 +32,34 @@ impl App {
         let screen = ui.max_rect();
         let landscape = layout::is_landscape(screen.size());
         self.hardware_keys(ui);
+        if self.panel.is_some() {
+            // Registering takes the whole screen; the list comes back as it was.
+            self.registration_panel(ui, screen, landscape, s);
+            let above_save = screen.with_max_y(screen.bottom() - layout::PANEL_FOOTER);
+            return self.show_toast(ui, above_save);
+        }
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open && self.settings.keyboard == KeyboardMode::App,
             query_empty: self.query.text.is_empty(),
             recents_expanded: self.recents_expanded,
-            sheet_height: self
-                .panel
-                .as_ref()
-                .filter(|_| !landscape)
-                .map(|panel| panel.sheet_height),
         });
+        ui.painter().rect_filled(
+            Rect::from_min_max(regions.search.min, regions.list.max),
+            0,
+            color::SURFACE,
+        );
 
         self.header(ui, regions.header);
         self.search_row(ui, regions.search);
         if let Some(chips) = regions.chips {
             self.chips_row(ui, chips);
         }
-        let rows = self.todays_event_banner(ui, regions.list);
-        self.list(ui, rows, regions.browse, s);
+        let table = regions.table_header.union(regions.list);
+        let table = self.todays_event_banner(ui, table);
+        let (titles, rows) = table.split_top_bottom_at_y(table.top() + layout::TABLE_HEADER);
+        widgets::list_header(ui, titles, s);
+        self.list(ui, rows, s);
 
         if let Some(rect) = regions.keyboard {
             for action in keyboard::keyboard(ui, rect, KeyLayout::Search, &mut self.keys) {
@@ -60,16 +70,7 @@ impl App {
             }
         }
 
-        if !landscape && self.panel.is_some() {
-            // The list stays visible behind the sheet, dimmed and inert.
-            let dimmed = Rect::from_min_max(regions.search.min, regions.list.max);
-            widgets::tap_target(ui, dimmed, Sense::click_and_drag());
-            ui.painter()
-                .rect_filled(dimmed, 0, Color32::from_white_alpha(140));
-        }
-        if self.panel.is_some() {
-            self.registration_panel(ui, regions.dock, landscape, s);
-        } else if landscape {
+        if landscape {
             self.recents_column(ui, regions.dock, s);
         } else {
             self.recents_strip(ui, regions.dock, s);
@@ -143,8 +144,7 @@ impl App {
         }
     }
 
-    /// Where the header's buttons arrive. An open panel stays as it is behind
-    /// the other screens.
+    /// Where the header's buttons arrive.
     pub(crate) fn header_action(&mut self, action: HeaderAction) {
         self.keyboard_open = false;
         match action {
@@ -178,10 +178,13 @@ impl App {
     }
 
     fn search_row(&mut self, ui: &mut Ui, rect: Rect) {
-        let inner = rect.shrink2(vec2(GAP, (rect.height() - theme::TOUCH_MIN) / 2.0));
+        // The most used control: as big as the row allows.
+        let inner = rect
+            .shrink2(vec2(PAD, 12.0))
+            .with_max_y(rect.bottom() - 8.0);
         region(ui, "search", inner, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let size = vec2(104.0, inner.height());
+                let size = vec2(112.0, inner.height());
                 let new = widgets::button(
                     ui,
                     size,
@@ -230,7 +233,7 @@ impl App {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        ui.add_space(GAP);
+                        ui.add_space(PAD);
                         if widgets::chip(
                             ui,
                             CHROME_SCALE,
@@ -255,11 +258,8 @@ impl App {
                     });
                 });
         });
-        if let Some(filter) = chosen
-            && filter != self.filter
-        {
+        if let Some(filter) = chosen {
             self.filter = filter;
-            self.jump.close();
         }
     }
 
@@ -277,7 +277,7 @@ impl App {
         let (bar, rest) = list.split_top_bottom_at_y(list.top() + 64.0);
         ui.painter()
             .rect_filled(bar, 0, theme::tint(color::WARN, 0.35));
-        let inner = bar.shrink2(vec2(GAP, GAP));
+        let inner = bar.shrink2(vec2(PAD, GAP));
         let open = region(ui, "today", inner, |ui| {
             widgets::button(
                 ui,
@@ -307,22 +307,28 @@ impl App {
         }
     }
 
-    fn refresh_jump_index(&mut self) {
-        let fresh = matches!(&self.jump_index, Some((filter, revision, _)) if *filter == self.filter && *revision == self.revision);
-        if !fresh {
-            let index = self
-                .model
-                .jump_index(self.model.list(filter_of(&self.filter)));
-            self.jump.retain(&index);
-            self.jump_index = Some((self.filter.clone(), self.revision, index));
+    /// Which payment group each listed person is tagged with: the first one
+    /// in portal order that has a colour (G4, what used to tint the row).
+    // or-core gives a row the colour but not the group: the names come from the group lists.
+    fn refresh_group_tags(&mut self) {
+        if matches!(&self.group_tags, Some((revision, _, _)) if *revision == self.revision) {
+            return;
         }
+        let mut groups = Vec::new();
+        let mut tags = std::collections::HashMap::new();
+        for group in self.model.payment_groups() {
+            let Some(color) = group.color else { continue };
+            for idx in self.model.list(Filter::Group(&group.id)) {
+                tags.entry(*idx).or_insert(groups.len());
+            }
+            groups.push((group.name.clone(), color32(color)));
+        }
+        self.group_tags = Some((self.revision, groups, tags));
     }
 
-    fn list(&mut self, ui: &mut Ui, rect: Rect, browse: bool, s: f32) {
+    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32) {
         self.refresh_hits();
-        if browse {
-            self.refresh_jump_index();
-        }
+        self.refresh_group_tags();
         let now = ui.input(|input| input.time);
         let saved = self.just_saved.as_mut().and_then(|(id, since)| {
             let age = now - *since.get_or_insert(now);
@@ -333,7 +339,6 @@ impl App {
             Some(_) => ui.ctx().request_repaint(),
             None => self.just_saved = None,
         }
-        let scroll_to_row = self.scroll_to_row.take();
         let new_results = self.results_shown_for != self.query.text;
         if new_results {
             self.results_shown_for.clone_from(&self.query.text);
@@ -347,46 +352,7 @@ impl App {
         } else {
             Vec::new()
         };
-        let open_id = self
-            .panel
-            .as_ref()
-            .map(|panel| panel.draft.competitor_id().trim());
-
-        // Quick jump: the letters, or the chosen letter's two-letter prefixes.
-        let jump_index = self
-            .jump_index
-            .as_ref()
-            .filter(|_| browse && hits.is_none())
-            .map(|(_, _, index)| index);
-        let jump_selected = self.jump.selected().filter(|_| jump_index.is_some());
-        let jump_letter = jump_selected.and_then(|key| {
-            jump_index?
-                .letters
-                .iter()
-                .find(|letter| key.starts_with(letter.letter.as_str()))
-        });
-        let jump_keys: Vec<&str> = match (jump_index, jump_letter) {
-            (_, Some(letter)) => letter
-                .prefixes
-                .iter()
-                .map(|(prefix, _)| prefix.as_str())
-                .collect(),
-            (Some(index), None) => index
-                .letters
-                .iter()
-                .map(|letter| letter.letter.as_str())
-                .collect(),
-            (None, None) => Vec::new(),
-        };
-        // What is left of the list above a tall sheet has no room for the letters.
-        let jump_keys = if rect.height() < 5.0 * layout::QUICK_JUMP_CELL.y {
-            Vec::new()
-        } else {
-            jump_keys
-        };
-        let back = jump_letter.is_some() && !jump_keys.is_empty();
-        let (rows_rect, jump_rect) =
-            layout::split_quick_jump(rect, jump_keys.len() + usize::from(back));
+        let group_tags = self.group_tags.as_ref();
 
         let total = ids.len();
         let footer = match hits {
@@ -401,7 +367,9 @@ impl App {
             ui.painter().rect_filled(rows_rect, 0, color::SURFACE);
             if total == 0 {
                 // A card number that found nobody is not a code to add someone under.
-                let from_card = self.si_card.is_some_and(|card| card.to_string() == self.query.text.trim());
+                let from_card = self
+                    .si_card
+                    .is_some_and(|card| card.to_string() == self.query.text.trim());
                 add_code = empty_list(ui, rows_rect, hits.is_some(), !from_card, &self.query.text);
                 return;
             }
@@ -414,8 +382,6 @@ impl App {
                 .scroll_source(ScrollSource::ALL);
             if hits.is_some() && new_results {
                 area = area.vertical_scroll_offset(0.0);
-            } else if let Some(row) = scroll_to_row {
-                area = area.vertical_scroll_offset(row as f32 * row_height);
             }
             area.show_rows(ui, row_height, total + 1, |ui, range| {
                 for position in range {
@@ -432,34 +398,24 @@ impl App {
                     };
                     let id = row.competitor.id.as_str();
                     let (last_name, first_name) = names(&row);
-                    let (mut marks, si) = search_marks(&query_tokens, &row);
-                    if let Some(key) = jump_selected {
-                        let length = key.chars().count();
-                        if jump_prefix(last_name, length).as_deref() == Some(key) {
-                            marks.last_name = length;
-                        }
-                    }
-                    let birth_year = row
-                        .birth
-                        .filter(|_| hits.is_some())
-                        .map(|birth| birth.year().to_string());
+                    let (marks, si) = search_marks(&query_tokens, &row);
+                    let birth_year = row.birth.map(|birth| birth.year().to_string());
                     let state = match &saved {
-                        _ if open_id == Some(id) => RowState::Open,
                         Some((saved_id, left)) if saved_id == id => RowState::JustSaved(*left),
                         _ => RowState::Normal,
                     };
+                    let group = group_tags
+                        .filter(|_| row.tint.is_some())
+                        .and_then(|(_, groups, tags)| groups.get(*tags.get(&ids[position])?))
+                        .map(|(name, color)| (name.as_str(), Some(*color)));
                     let data = RowData {
                         eol: id,
                         last_name,
                         first_name,
                         birth_year: birth_year.as_deref().unwrap_or(""),
-                        club: if hits.is_some() {
-                            &row.competitor.club
-                        } else {
-                            ""
-                        },
+                        club: &row.competitor.club,
                         si: si.unwrap_or(""),
-                        group_color: row.tint.map(color32),
+                        group,
                         registered: row
                             .registration
                             .map(|_| row.course_name.unwrap_or(strings::COURSE_UNDECIDED)),
@@ -473,29 +429,6 @@ impl App {
             });
         });
 
-        let mut jump_tap = None;
-        if !jump_keys.is_empty() {
-            let cells: Vec<String> = jump_keys.iter().map(|key| title_case(key)).collect();
-            let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
-            let active =
-                jump_selected.and_then(|key| jump_keys.iter().position(|cell| *cell == key));
-            jump_tap = match widgets::quick_jump(ui, jump_rect, &cells, back, active) {
-                Some(JumpAction::Cell(cell)) => Some(Some(jump_keys[cell].to_owned())),
-                Some(JumpAction::Back) => Some(None),
-                None => None,
-            };
-        }
-
-        match jump_tap {
-            Some(Some(key)) => {
-                if let Some((_, _, index)) = &self.jump_index {
-                    self.scroll_to_row = self.jump.tap(&key, index);
-                    ui.ctx().request_repaint();
-                }
-            }
-            Some(None) => self.jump.close(),
-            None => {}
-        }
         if let Some(id) = opened {
             self.open_competitor(&id);
         }
@@ -617,11 +550,8 @@ impl App {
     /// Portrait: recents under the list, four lines or collapsed to one.
     fn recents_strip(&mut self, ui: &mut Ui, rect: Rect, s: f32) {
         ui.painter().rect_filled(rect, 0, color::SURFACE);
-        ui.painter().hline(
-            rect.x_range(),
-            rect.top() + 0.5,
-            Stroke::new(1.0, color::LINE_STRONG),
-        );
+        ui.painter()
+            .hline(rect.x_range(), rect.top() + 0.5, theme::divider());
         let size = theme::secondary_size(s).min(26.0);
         let count = self.model.registrations().len();
         let totals = self.model.totals();
@@ -708,7 +638,7 @@ impl App {
                 opened = Some(id.clone());
             }
             if self.is_just_saved(id) {
-                ui.painter().rect_filled(line, 0, color::PRIMARY_TINT);
+                ui.painter().rect_filled(line, 0, color::SUCCESS_TINT);
             }
             widgets::recents_line(ui, entry_rect, s, (time, name, course, *cents), false);
             if index > 0 {
@@ -790,14 +720,6 @@ fn search_marks<'a>(query_tokens: &[String], row: &RowView<'a>) -> (Marks, Optio
     (marks, si)
 }
 
-/// `KA` as the quick-jump cell shows it: `Ka`.
-fn title_case(key: &str) -> String {
-    let mut chars = key.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_string() + &chars.as_str().to_lowercase()
-    })
-}
-
 fn empty_note(ui: &Ui, at: egui::Pos2, text: &str) {
     ui.painter().text(
         at,
@@ -810,7 +732,13 @@ fn empty_note(ui: &Ui, at: egui::Pos2, text: &str) {
 
 /// Nothing to list. For a search by number that found nobody, offers to add
 /// that code: returns it when the button was tapped.
-fn empty_list(ui: &mut Ui, rect: Rect, searching: bool, offer_add: bool, query: &str) -> Option<String> {
+fn empty_list(
+    ui: &mut Ui,
+    rect: Rect,
+    searching: bool,
+    offer_add: bool,
+    query: &str,
+) -> Option<String> {
     let message = if searching {
         strings::NO_COMPETITORS_FOUND
     } else {
@@ -831,7 +759,11 @@ fn empty_list(ui: &mut Ui, rect: Rect, searching: bool, offer_add: bool, query: 
     );
 
     let code = query.trim();
-    if !searching || !offer_add || code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !searching
+        || !offer_add
+        || code.is_empty()
+        || !code.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     let size = vec2((rect.width() - 2.0 * PAD).min(480.0), 56.0);

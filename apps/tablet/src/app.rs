@@ -16,7 +16,7 @@ use egui::{Align2, Context, Rect, Ui, vec2};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use or_core::{
-    Change, Date, Draft, Event, Filter, Hits, Jump, JumpIndex, LocalEvent, Model, Registration,
+    Change, CompetitorIdx, Date, Draft, Event, Filter, Hits, LocalEvent, Model, Registration,
 };
 use or_si::{SiEvent, SiHandle};
 use or_store::{KeyboardMode, Setting, Settings, StoreEvent, StoreHandle};
@@ -129,7 +129,6 @@ pub struct App {
     pub keyboard_open: bool,
     /// The selected filter chip: a payment group id, `None` for "Kõik".
     pub filter: Option<String>,
-    pub jump: Jump,
     pub recents_expanded: bool,
     pub panel: Option<Panel>,
     pub toast: Option<Toast>,
@@ -148,8 +147,14 @@ pub struct App {
     /// The row to tint green, and since when.
     pub(crate) just_saved: Option<(String, Option<f64>)>,
     pub(crate) hits: Option<(String, u64, Hits)>,
-    pub(crate) jump_index: Option<(Option<String>, u64, JumpIndex)>,
-    pub(crate) scroll_to_row: Option<usize>,
+    /// For this revision: the tagged payment groups (name, colour) and which
+    /// of them each listed person shows.
+    #[allow(clippy::type_complexity)]
+    pub(crate) group_tags: Option<(
+        u64,
+        Vec<(String, egui::Color32)>,
+        std::collections::HashMap<CompetitorIdx, usize>,
+    )>,
     /// The query the search list was last scrolled to the top for.
     pub(crate) results_shown_for: String,
     pub(crate) keys: KeyboardState,
@@ -267,7 +272,6 @@ impl App {
             query: Query::default(),
             keyboard_open: false,
             filter: None,
-            jump: Jump::default(),
             recents_expanded: true,
             panel: None,
             toast: None,
@@ -280,8 +284,7 @@ impl App {
             next_token: 0,
             just_saved: None,
             hits: None,
-            jump_index: None,
-            scroll_to_row: None,
+            group_tags: None,
             results_shown_for: String::new(),
             keys: KeyboardState::default(),
         }
@@ -551,7 +554,6 @@ impl App {
             self.toast = None;
             self.query = Query::default();
             self.keyboard_open = false;
-            self.jump.close();
         }
         self.confirm_event = None;
         self.screen = Screen::Main;

@@ -90,8 +90,7 @@ impl App {
             strings::PAYMENT_METHOD,
             strings::PAID,
             strings::PAYER_SHORT,
-        ]
-        .map(str::to_uppercase);
+        ];
         let model = &self.model;
         // The widest thing each column may hold. The list is newest first: if
         // its last line is from another day, times carry their day.
@@ -127,7 +126,7 @@ impl App {
             std::array::from_fn(|column| {
                 let title = text(
                     ui,
-                    &titles_text[column],
+                    titles_text[column],
                     semibold(LABEL_FONT),
                     color::INK_700,
                 );
@@ -158,7 +157,7 @@ impl App {
             ui,
             titles,
             &edges,
-            std::array::from_fn(|column| titles_text[column].as_str()),
+            titles_text,
             semibold(LABEL_FONT),
             color::INK_700,
         );

@@ -11,37 +11,56 @@ use egui::{
 pub mod color {
     use egui::Color32;
 
+    // Plain Material: white and grey surfaces, grey 900 for the main action
+    // and whatever is selected, green only for "registered / saved".
     pub const SURFACE: Color32 = Color32::WHITE;
-    pub const SURFACE_ALT: Color32 = Color32::from_rgb(0xEE, 0xF0, 0xEC);
-    pub const INK_900: Color32 = Color32::from_rgb(0x11, 0x14, 0x18);
-    pub const INK_700: Color32 = Color32::from_rgb(0x3A, 0x40, 0x48);
-    pub const INK_500: Color32 = Color32::from_rgb(0x6B, 0x72, 0x80);
-    pub const LINE: Color32 = Color32::from_rgb(0xC9, 0xCE, 0xD6);
-    pub const LINE_STRONG: Color32 = Color32::from_rgb(0x8A, 0x92, 0x9E);
-    pub const HEADER: Color32 = Color32::from_rgb(0x14, 0x18, 0x1F);
-    /// Grey text and icons on the dark header and on toasts.
-    pub const ON_HEADER_DIM: Color32 = Color32::from_rgb(0xC3, 0xC8, 0xD0);
-    pub const PRIMARY: Color32 = Color32::from_rgb(0x0F, 0x6B, 0x3C);
-    pub const PRIMARY_PRESSED: Color32 = Color32::from_rgb(0x0B, 0x52, 0x30);
-    pub const PRIMARY_TINT: Color32 = Color32::from_rgb(0xE2, 0xF1, 0xE8);
-    pub const ACCENT: Color32 = Color32::from_rgb(0x1D, 0x4E, 0xD8);
-    pub const ACCENT_TINT: Color32 = Color32::from_rgb(0xE7, 0xEE, 0xFD);
+    pub const SURFACE_ALT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
+    pub const INK_900: Color32 = Color32::from_rgb(0x21, 0x21, 0x21);
+    pub const INK_700: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
+    pub const INK_500: Color32 = Color32::from_rgb(0x75, 0x75, 0x75);
+    pub const LINE: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+    pub const LINE_STRONG: Color32 = Color32::from_rgb(0xBD, 0xBD, 0xBD);
+    /// The header bars are white, with a divider under them.
+    pub const HEADER: Color32 = SURFACE;
+    pub const ON_HEADER: Color32 = INK_900;
+    /// Toasts: Material's snackbar grey.
+    pub const TOAST: Color32 = Color32::from_rgb(0x32, 0x32, 0x32);
+    /// Grey text and outlines on a toast.
+    pub const ON_TOAST_DIM: Color32 = Color32::from_rgb(0xBD, 0xBD, 0xBD);
+    pub const PRIMARY: Color32 = INK_900;
+    pub const PRIMARY_PRESSED: Color32 = Color32::from_rgb(0x42, 0x42, 0x42);
+    /// Registered, saved.
+    pub const SUCCESS: Color32 = Color32::from_rgb(0x2E, 0x7D, 0x32);
+    pub const SUCCESS_TINT: Color32 = Color32::from_rgb(0xE8, 0xF5, 0xE9);
+    /// Focus outlines, cursors and links: the primary grey, no second hue.
+    pub const ACCENT: Color32 = INK_900;
+    pub const ACCENT_TINT: Color32 = Color32::from_rgb(0xEE, 0xEE, 0xEE);
     pub const MARKER: Color32 = Color32::from_rgb(0xFF, 0xE0, 0x66);
     pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xC5, 0x3D);
     pub const WARN_INK: Color32 = Color32::from_rgb(0x3D, 0x2A, 0x00);
     pub const OFFLINE: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
-    pub const DANGER: Color32 = Color32::from_rgb(0xB4, 0x23, 0x18);
+    pub const DANGER: Color32 = Color32::from_rgb(0xC6, 0x28, 0x28);
     /// Fill of the keyboard's function keys (Peida, Tühjenda, backspace).
-    pub const KEY_ALT: Color32 = Color32::from_rgb(0xD3, 0xD8, 0xD0);
+    pub const KEY_ALT: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
 }
 
-pub const RADIUS: CornerRadius = CornerRadius::same(8);
-pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(12);
+pub const RADIUS: CornerRadius = CornerRadius::same(4);
+pub const RADIUS_PANEL: CornerRadius = CornerRadius::same(4);
 pub const RADIUS_BADGE: CornerRadius = CornerRadius::same(4);
+
+/// The outline of an idle control.
+pub fn outline() -> Stroke {
+    Stroke::new(1.0, color::LINE_STRONG)
+}
+
+/// A quiet divider.
+pub fn divider() -> Stroke {
+    Stroke::new(1.0, color::LINE)
+}
 
 pub const GAP: f32 = 8.0;
 pub const PAD: f32 = 16.0;
-pub const SECTION_GAP: f32 = 24.0;
+pub const SECTION_GAP: f32 = 28.0;
 
 /// Nothing tappable is smaller than this in either direction.
 pub const TOUCH_MIN: f32 = 48.0;
@@ -81,8 +100,9 @@ pub fn control_height(s: f32) -> f32 {
     (2.2 * content_size(s)).max(56.0)
 }
 
+/// The course buttons are the biggest targets of the registration screen.
 pub fn course_button_height(s: f32) -> f32 {
-    (2.5 * content_size(s)).max(64.0)
+    (3.5 * content_size(s)).clamp(80.0, 120.0)
 }
 
 /// `color` at `alpha` over white, as an opaque colour (payment-group row tint is 12 %).
@@ -149,6 +169,7 @@ pub fn apply(ctx: &Context) {
         spacing.interact_size = Vec2::splat(TOUCH_MIN);
         spacing.scroll.floating = true;
         spacing.scroll.bar_width = 6.0;
+        spacing.scroll.active_handle_opacity = 0.3;
 
         let visuals = &mut style.visuals;
         visuals.dark_mode = false;
@@ -177,7 +198,7 @@ pub fn apply(ctx: &Context) {
         ] {
             w.bg_fill = color::SURFACE;
             w.weak_bg_fill = color::SURFACE;
-            w.bg_stroke = Stroke::new(2.0, color::LINE_STRONG);
+            w.bg_stroke = outline();
             w.fg_stroke = Stroke::new(2.0, color::INK_900);
             w.corner_radius = RADIUS;
             w.expansion = 0.0;
@@ -186,7 +207,7 @@ pub fn apply(ctx: &Context) {
         for w in [&mut widgets.active, &mut widgets.open] {
             w.bg_fill = pressed(color::SURFACE);
             w.weak_bg_fill = pressed(color::SURFACE);
-            w.bg_stroke = Stroke::new(2.0, color::LINE_STRONG);
+            w.bg_stroke = outline();
             w.fg_stroke = Stroke::new(2.0, color::INK_900);
             w.corner_radius = RADIUS;
             w.expansion = 0.0;

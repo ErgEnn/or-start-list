@@ -13,7 +13,7 @@ use egui::{
 };
 
 use crate::icons::{self, Icon};
-use crate::layout::{self, QUICK_JUMP_CELL};
+use crate::layout;
 use crate::strings;
 use crate::theme::{
     self, CHROME_FONT, GAP, PAD, RADIUS, RADIUS_BADGE, RADIUS_PANEL, SECTION_GAP, color, regular,
@@ -77,7 +77,7 @@ pub fn tap_target(ui: &mut Ui, rect: Rect, sense: Sense) -> Response {
     ui.interact(rect, id, sense)
 }
 
-/// A small tag: optional colour square or icon, then text at the secondary size.
+/// A small tag: optional colour dot or icon, then text at the secondary size.
 pub fn badge(ui: &mut Ui, s: f32, swatch: Option<Color32>, icon: Option<Icon>, label: &str) {
     let size = theme::secondary_size(s);
     let galley = text(ui, label, regular(size), color::INK_900);
@@ -94,17 +94,13 @@ pub fn badge(ui: &mut Ui, s: f32, swatch: Option<Color32>, icon: Option<Icon>, l
     painter.rect(
         rect,
         RADIUS_BADGE,
-        color::SURFACE_ALT,
-        Stroke::new(1.0, color::LINE),
+        color::SURFACE,
+        theme::outline(),
         StrokeKind::Inside,
     );
     let lead_center = pos2(rect.left() + 8.0 + size / 2.0, rect.center().y);
     if let Some(swatch) = swatch {
-        painter.rect_filled(
-            Rect::from_center_size(lead_center, Vec2::splat(size * 0.8)),
-            3,
-            swatch,
-        );
+        painter.circle_filled(lead_center, size * 0.3, swatch);
     } else if let Some(icon) = icon {
         icons::paint(painter, icon, lead_center, size, color::INK_700);
     }
@@ -174,7 +170,7 @@ fn label_info(response: &Response, label: &str) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// Save: green fill, white text.
+    /// Save: near-black fill, white text.
     Primary,
     /// White with a grey outline.
     Secondary,
@@ -209,14 +205,10 @@ pub fn button(
                 Color32::WHITE,
             ),
             ButtonKind::Warn => (press(color::WARN), Stroke::NONE, color::WARN_INK),
-            ButtonKind::Secondary => (
-                press(color::SURFACE),
-                Stroke::new(2.0, color::LINE_STRONG),
-                color::INK_900,
-            ),
+            ButtonKind::Secondary => (press(color::SURFACE), theme::outline(), color::INK_900),
             ButtonKind::Danger => (
                 press(color::SURFACE),
-                Stroke::new(2.0, color::DANGER),
+                Stroke::new(1.0, color::DANGER),
                 color::DANGER,
             ),
         };
@@ -259,7 +251,7 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, ink: Color3
     response
 }
 
-/// A filter or choice chip: optional colour square, text, and a tick when selected.
+/// A filter or choice chip: optional colour dot, text, and a tick when selected.
 pub fn chip(ui: &mut Ui, s: f32, swatch: Option<Color32>, label: &str, selected: bool) -> Response {
     let font = theme::content_size(s);
     let galley = text(
@@ -303,13 +295,7 @@ pub fn chip(ui: &mut Ui, s: f32, swatch: Option<Color32>, label: &str, selected:
             } else {
                 color::SURFACE
             };
-            painter.rect(
-                rect,
-                RADIUS,
-                fill,
-                Stroke::new(2.0, color::LINE_STRONG),
-                StrokeKind::Inside,
-            );
+            painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
         }
         let content = swatch_width + tick_width + galley.size().x;
         let mut x = rect.center().x - content / 2.0;
@@ -325,19 +311,13 @@ pub fn chip(ui: &mut Ui, s: f32, swatch: Option<Color32>, label: &str, selected:
             x += tick_width;
         }
         if let Some(swatch) = swatch {
-            let square = Rect::from_center_size(pos2(x + 0.4 * font, y), Vec2::splat(0.8 * font));
-            let outline = if selected {
-                Color32::WHITE
+            // Ringed in white so it also shows on the selected chip.
+            let ring = if selected {
+                Stroke::new(1.5, Color32::WHITE)
             } else {
-                color::INK_700
+                Stroke::NONE
             };
-            painter.rect(
-                square,
-                RADIUS_BADGE,
-                swatch,
-                Stroke::new(1.0, outline),
-                StrokeKind::Inside,
-            );
+            painter.circle(pos2(x + 0.4 * font, y), 0.3 * font, swatch, ring);
             x += swatch_width;
         }
         paint_left(painter, pos2(x, y), galley);
@@ -401,13 +381,7 @@ pub fn segmented(ui: &mut Ui, s: f32, labels: &[&str], selected: &mut Option<usi
                 } else {
                     color::SURFACE
                 };
-                painter.rect(
-                    rect,
-                    RADIUS,
-                    fill,
-                    Stroke::new(2.0, color::LINE_STRONG),
-                    StrokeKind::Inside,
-                );
+                painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
             }
             let ink = if is_selected {
                 Color32::WHITE
@@ -499,12 +473,7 @@ pub fn course_button(
             } else {
                 color::SURFACE
             };
-            (
-                fill,
-                Stroke::new(2.0, color::LINE_STRONG),
-                color::INK_900,
-                color::INK_700,
-            )
+            (fill, theme::outline(), color::INK_900, color::INK_700)
         };
         painter.rect(rect, RADIUS, fill, stroke, StrokeKind::Inside);
 
@@ -512,7 +481,7 @@ pub fn course_button(
         let name = fitted(
             ui,
             course.name,
-            semibold(theme::content_size(s) * 1.15),
+            semibold(theme::content_size(s) * 1.4),
             ink,
             inner,
         );
@@ -544,7 +513,7 @@ pub fn course_button(
                 if selected {
                     Color32::WHITE
                 } else {
-                    color::OFFLINE
+                    color::INK_700
                 },
             );
         }
@@ -552,16 +521,18 @@ pub fn course_button(
     response
 }
 
-/// The course buttons as a grid of equal cells filling the available width.
+/// The course buttons as a grid of equal cells filling the available width,
+/// each at least `min_cell` wide.
 /// Returns true when the choice changed.
 pub fn course_grid(
     ui: &mut Ui,
     s: f32,
+    min_cell: f32,
     courses: &[CourseOption<'_>],
     selected: &mut Option<usize>,
 ) -> bool {
     let width = ui.available_width();
-    let name_font = semibold(theme::content_size(s) * 1.15);
+    let name_font = semibold(theme::content_size(s) * 1.4);
     let widest = courses
         .iter()
         .map(|course| {
@@ -577,7 +548,7 @@ pub fn course_grid(
         })
         .fold(0.0, f32::max);
     let count = courses.len().max(1);
-    let min_cell = (widest + 2.0 * GAP).max(72.0);
+    let min_cell = (widest + 2.0 * GAP).max(min_cell).max(72.0);
     let fitting = (((width + GAP) / (min_cell + GAP)).floor() as usize).clamp(1, count);
     // Rows of equal length (4 + 3 rather than 6 + 1): bigger, evenly placed targets.
     let columns = count.div_ceil(count.div_ceil(fitting));
@@ -606,14 +577,14 @@ pub fn course_grid(
     changed
 }
 
-/// A section caption such as `RADA`. With `error` it turns red and the message follows.
+/// A section caption such as `Rada`. With `error` it turns red and the message follows.
 pub fn section_label(ui: &mut Ui, label: &str, error: Option<&str>) {
     let ink = if error.is_some() {
         color::DANGER
     } else {
         color::INK_700
     };
-    let galley = text(ui, &label.to_uppercase(), semibold(theme::LABEL_FONT), ink);
+    let galley = text(ui, label, semibold(theme::CAPTION_FONT), ink);
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, ink);
     if let Some(message) = error {
@@ -653,20 +624,19 @@ pub fn search_field(
     let outline = if active {
         Stroke::new(2.0, color::ACCENT)
     } else {
-        Stroke::new(2.0, color::LINE_STRONG)
+        Stroke::new(1.0, color::INK_500)
     };
     painter.rect(rect, RADIUS, color::SURFACE, outline, StrokeKind::Inside);
-    let icon_ink = if active {
-        color::ACCENT
-    } else {
-        color::INK_700
-    };
     icons::paint(
         &painter,
         Icon::Search,
-        pos2(rect.left() + 26.0, rect.center().y),
-        24.0,
-        icon_ink,
+        pos2(rect.left() + 30.0, rect.center().y),
+        26.0,
+        if active {
+            color::ACCENT
+        } else {
+            color::INK_700
+        },
     );
 
     let clearable = active || !query.is_empty();
@@ -677,13 +647,13 @@ pub fn search_field(
         ),
         rect.max,
     );
-    let text_left = rect.left() + 48.0;
+    let text_left = rect.left() + 58.0;
     let text_right = if clearable {
         clear_rect.left()
     } else {
         rect.right() - 12.0
     };
-    let font = regular(CHROME_FONT + 2.0);
+    let font = regular(CHROME_FONT + 4.0);
 
     if query.is_empty() {
         let hint = elided(
@@ -794,13 +764,7 @@ pub fn si_chip(ui: &mut Ui, state: SiState<'_>) -> Response {
                 } else {
                     color::SURFACE
                 };
-                painter.rect(
-                    rect,
-                    RADIUS,
-                    fill,
-                    Stroke::new(2.0, color::LINE_STRONG),
-                    StrokeKind::Inside,
-                );
+                painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
             }
             SiState::Disconnected => {
                 painter.rect_filled(
@@ -820,12 +784,7 @@ pub fn si_chip(ui: &mut Ui, state: SiState<'_>) -> Response {
                     r.left_bottom(),
                     r.left_top(),
                 ];
-                painter.extend(Shape::dashed_line(
-                    &outline,
-                    Stroke::new(2.0, color::LINE_STRONG),
-                    6.0,
-                    4.0,
-                ));
+                painter.extend(Shape::dashed_line(&outline, theme::outline(), 6.0, 4.0));
             }
         }
         paint_centered(painter, rect.center(), galley);
@@ -849,8 +808,6 @@ pub struct Marks {
 pub enum RowState {
     #[default]
     Normal,
-    /// Open in the registration panel.
-    Open,
     /// Just saved: green tint, `1.0` fading to `0.0` over 2.5 s.
     JustSaved(f32),
 }
@@ -860,14 +817,12 @@ pub struct RowData<'a> {
     pub eol: &'a str,
     pub last_name: &'a str,
     pub first_name: &'a str,
-    /// Search mode only: leave empty in browse mode.
     pub birth_year: &'a str,
-    /// Search mode only: leave empty in browse mode.
     pub club: &'a str,
-    /// SI card number, shown in place of year and club when it is what matched.
+    /// SI card number, shown in place of the club when it is what matched.
     pub si: &'a str,
-    /// First payment group in portal order.
-    pub group_color: Option<Color32>,
+    /// The payment group, as a tag: its name and its colour as a dot.
+    pub group: Option<(&'a str, Option<Color32>)>,
     /// Course name when already registered at this event.
     pub registered: Option<&'a str>,
     pub marks: Marks,
@@ -893,6 +848,89 @@ fn append_marked(job: &mut LayoutJob, label: &str, marked: usize, font: FontId, 
     job.append(&label[split..], 0.0, plain);
 }
 
+/// The table's columns as offsets from the row's left edge: last name, first
+/// name, birth year, EOL code, club (with the group tag at its right end) and
+/// the registered mark. The names are never the ones to give way: the club only
+/// gets what is left, then the birth year goes, then the EOL code.
+struct Columns {
+    last: f32,
+    first: f32,
+    /// Where the names must end.
+    names_end: f32,
+    /// Right edges: the numbers line up there.
+    year: Option<f32>,
+    eol: Option<f32>,
+    club: f32,
+    /// Left edge of the registered mark's column, from the row's right edge.
+    status: f32,
+}
+
+fn columns(ui: &Ui, width: f32, s: f32) -> Columns {
+    let f = theme::content_size(s);
+    let small = theme::secondary_size(s);
+    let digits = |sample: &str| text(ui, sample, regular(small), color::INK_700).size().x;
+    let gap = 0.8 * f;
+    let first = PAD + 8.0 * f;
+    let names = first + 6.5 * f;
+    let (year, eol) = (digits("0000") + gap, digits("0000000") + gap);
+    let status = 3.4 * small + 12.0;
+    let room = |used: f32| width - used - status >= 6.0 * small;
+    let show_eol = room(names + eol);
+    let show_year = show_eol && room(names + eol + year);
+    let mut x = names;
+    let mut numbers = |shown: bool, width: f32| {
+        shown.then(|| {
+            x += width;
+            x - gap
+        })
+    };
+    let year = numbers(show_year, year);
+    let eol = numbers(show_eol, eol);
+    Columns {
+        last: PAD,
+        first,
+        names_end: if show_eol {
+            names - gap
+        } else {
+            width - status
+        },
+        year,
+        eol,
+        club: x,
+        status,
+    }
+}
+
+/// The column titles above the list rows.
+pub fn list_header(ui: &mut Ui, rect: Rect, s: f32) {
+    let columns = columns(ui, rect.width(), s);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0, color::SURFACE_ALT);
+    painter.hline(rect.x_range(), rect.top() + 0.5, theme::divider());
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::divider());
+    let y = rect.center().y;
+    let title = |label: &str| text(ui, label, semibold(theme::LABEL_FONT), color::INK_700);
+    let left = |x: f32, label: &str| {
+        paint_left(&painter, pos2(rect.left() + x, y), title(label));
+    };
+    left(columns.last, strings::LAST_NAME);
+    left(columns.first, strings::FIRST_NAME);
+    if rect.width() - columns.status - columns.club >= 3.0 * theme::secondary_size(s) {
+        left(columns.club, strings::CLUB);
+    }
+    let right = |x: f32, label: &str| {
+        let galley = title(label);
+        paint_left(&painter, pos2(x - galley.size().x, y), galley);
+    };
+    if let Some(x) = columns.year {
+        right(rect.left() + x, strings::BORN_SHORT);
+    }
+    if let Some(x) = columns.eol {
+        right(rect.left() + x, strings::EOL_SHORT);
+    }
+    right(rect.right() - 12.0, strings::COURSE);
+}
+
 /// One competitor row, as wide as the ui and [`layout::row_height`] high.
 /// Use inside `ScrollArea::show_rows` with zero item spacing.
 pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
@@ -910,50 +948,30 @@ pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
     if !ui.is_rect_visible(rect) {
         return response;
     }
+    let columns = columns(ui, rect.width(), s);
     let painter = ui.painter_at(rect);
     let f = theme::content_size(s);
     let small = theme::secondary_size(s);
-    let (ink, dim) = if row.registered.is_some() {
-        (color::INK_500, color::INK_500)
-    } else {
-        (color::INK_900, color::INK_700)
-    };
+    let (ink, dim) = (color::INK_900, color::INK_700);
     let y = rect.center().y;
+    let left = rect.left();
 
-    let mut fill = row
-        .group_color
-        .map_or(color::SURFACE, |c| theme::tint(c, 0.12));
-    match row.state {
-        RowState::Normal => {}
-        RowState::Open => fill = color::ACCENT_TINT,
-        RowState::JustSaved(t) => fill = fill.lerp_to_gamma(color::PRIMARY_TINT, t.clamp(0.0, 1.0)),
+    if let RowState::JustSaved(t) = row.state {
+        let fill = color::SURFACE.lerp_to_gamma(color::SUCCESS_TINT, t.clamp(0.0, 1.0));
+        painter.rect_filled(rect, 0, fill);
     }
-    painter.rect_filled(rect, 0, fill);
-    if let Some(group) = row.group_color {
-        painter.rect_filled(
-            Rect::from_min_size(rect.min, vec2(8.0, rect.height())),
-            0,
-            group,
-        );
-    }
-    painter.hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, color::LINE),
-    );
-    if row.state == RowState::Open {
-        painter.rect_stroke(rect, 0, Stroke::new(3.0, color::ACCENT), StrokeKind::Inside);
-    }
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::divider());
 
-    let mut right = rect.right() - 12.0;
+    // From the right: the registered mark in its column, then the group's tag.
+    let mut right = rect.right() - columns.status;
     if let Some(course) = row.registered {
         let label = text(ui, course, semibold(small), Color32::WHITE);
         let width = 8.0 + small + 4.0 + label.size().x + 10.0;
         let pill = Rect::from_min_max(
-            pos2(right - width, y - small * 0.5 - 7.0),
-            pos2(right, y + small * 0.5 + 7.0),
+            pos2(rect.right() - 12.0 - width, y - small * 0.5 - 6.0),
+            pos2(rect.right() - 12.0, y + small * 0.5 + 6.0),
         );
-        painter.rect_filled(pill, RADIUS_BADGE, color::PRIMARY);
+        painter.rect_filled(pill, RADIUS_BADGE, color::SUCCESS);
         icons::paint(
             &painter,
             Icon::Check,
@@ -962,73 +980,94 @@ pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
             Color32::WHITE,
         );
         paint_left(&painter, pos2(pill.left() + 8.0 + small + 4.0, y), label);
-        right = pill.left() - 12.0;
+        right = right.min(pill.left() - 12.0);
+    }
+    let club_left = left + columns.club;
+    if let Some((name, swatch)) = row.group {
+        let size = (0.9 * small).max(theme::LABEL_FONT);
+        let lead = if swatch.is_some() {
+            size * 0.6 + 6.0
+        } else {
+            0.0
+        };
+        let label = elided(
+            ui,
+            name,
+            regular(size),
+            dim,
+            right - club_left - 16.0 - lead,
+        );
+        let tag = Rect::from_min_max(
+            pos2(right - 16.0 - lead - label.size().x, y - size * 0.5 - 6.0),
+            pos2(right, y + size * 0.5 + 6.0),
+        );
+        if tag.left() >= club_left {
+            painter.rect(
+                tag,
+                RADIUS_BADGE,
+                color::SURFACE,
+                theme::outline(),
+                StrokeKind::Inside,
+            );
+            if let Some(swatch) = swatch {
+                painter.circle_filled(pos2(tag.left() + 8.0 + size * 0.3, y), size * 0.3, swatch);
+            }
+            paint_left(&painter, pos2(tag.left() + 8.0 + lead, y), label);
+            right = tag.left() - 12.0;
+        }
     }
 
-    let left = rect.left() + 8.0 + 8.0;
-    let available = right - left;
-    let eol_column = text(ui, "0000000", regular(f), dim).size().x + 12.0;
-    let mut name = LayoutJob::default();
-    append_marked(
-        &mut name,
+    // A last name wider than its column pushes the first name along.
+    let names_end = (left + columns.names_end).min(right);
+    let name = |label: &str, marked: usize, font: FontId, x: f32| {
+        let mut job = LayoutJob::default();
+        append_marked(&mut job, label, marked, font, ink);
+        job.wrap = TextWrapping::truncate_at_width((names_end - x).max(0.0));
+        job.wrap.max_rows = 1;
+        let galley = ui.painter().layout_job(job);
+        let end = x + galley.size().x;
+        paint_left(&painter, pos2(x, y), galley);
+        end
+    };
+    let last_end = name(
         row.last_name,
         row.marks.last_name,
         semibold(f),
-        ink,
+        left + columns.last,
     );
-    name.append(" ", 0.0, TextFormat::simple(regular(f), ink));
-    append_marked(
-        &mut name,
-        row.first_name,
-        row.marks.first_name,
-        regular(f),
-        ink,
-    );
-    let name_width = ui.painter().layout_job(name.clone()).size().x;
-
-    // Columns give way to the name in this order: club, birth year, EOL.
-    let secondary = |with_club: bool| -> Option<Arc<Galley>> {
-        let mut job = LayoutJob::default();
-        if !row.si.is_empty() {
-            job.append(
-                &format!("{} ", strings::SI_READER),
-                0.0,
-                TextFormat::simple(regular(small), dim),
-            );
-            append_marked(&mut job, row.si, row.marks.si, regular(small), dim);
-        } else {
-            let line = match (row.birth_year.is_empty(), row.club.is_empty() || !with_club) {
-                (true, true) => return None,
-                (false, true) => row.birth_year.to_owned(),
-                (true, false) => row.club.to_owned(),
-                (false, false) => format!("{} · {}", row.birth_year, row.club),
-            };
-            job.append(&line, 0.0, TextFormat::simple(regular(small), dim));
-        }
-        Some(ui.painter().layout_job(job))
-    };
-    let fits = |galley: &Arc<Galley>| eol_column + name_width + 16.0 + galley.size().x <= available;
-    let secondary = secondary(true)
-        .filter(fits)
-        .or_else(|| secondary(false).filter(fits));
-    let show_eol = secondary.is_some() || eol_column + name_width <= available;
-
-    let mut x = left;
-    if show_eol {
-        let mut job = LayoutJob::default();
-        append_marked(&mut job, row.eol, row.marks.eol, regular(f), dim);
-        let galley = ui.painter().layout_job(job);
-        paint_left(
-            &painter,
-            pos2(x + eol_column - 12.0 - galley.size().x, y),
-            galley,
-        );
-        x += eol_column;
+    let first = (left + columns.first).max(last_end + 0.35 * f);
+    let mut names_right = last_end;
+    if first < names_end {
+        names_right = name(row.first_name, row.marks.first_name, regular(f), first);
     }
-    name.wrap = TextWrapping::truncate_at_width((right - x).max(0.0));
-    paint_left(&painter, pos2(x, y), ui.painter().layout_job(name));
-    if let Some(galley) = secondary {
-        paint_left(&painter, pos2(right - galley.size().x, y), galley);
+    // With no number columns between them, a long name takes the club's room too.
+    let club_left = club_left.max(names_right + 0.5 * f);
+
+    let number = |label: &str, marked: usize, x: f32| {
+        let mut job = LayoutJob::default();
+        append_marked(&mut job, label, marked, regular(small), dim);
+        let galley = ui.painter().layout_job(job);
+        paint_left(&painter, pos2(left + x - galley.size().x, y), galley);
+    };
+    if let Some(x) = columns.year {
+        number(row.birth_year, 0, x);
+    }
+    if let Some(x) = columns.eol {
+        number(row.eol, row.marks.eol, x);
+    }
+
+    let mut club = LayoutJob::default();
+    if row.si.is_empty() {
+        club.append(row.club, 0.0, TextFormat::simple(regular(small), dim));
+    } else {
+        let label = format!("{} ", strings::SI_READER);
+        club.append(&label, 0.0, TextFormat::simple(regular(small), dim));
+        append_marked(&mut club, row.si, row.marks.si, regular(small), dim);
+    }
+    if right - club_left >= 3.0 * small {
+        club.wrap = TextWrapping::truncate_at_width(right - club_left);
+        club.wrap.max_rows = 1;
+        paint_left(&painter, pos2(club_left, y), ui.painter().layout_job(club));
     }
 
     if response.is_pointer_button_down_on() {
@@ -1045,87 +1084,6 @@ pub fn list_footer(ui: &mut Ui, label: &str) {
     paint_centered(ui.painter(), rect.center(), galley);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JumpAction {
-    Cell(usize),
-    /// The `‹ A–Ü` cell.
-    Back,
-}
-
-/// The letter column at the right edge of the list. `rect` comes from
-/// [`layout::split_quick_jump`] (count the back cell too when `back` is set).
-/// `active` is drawn with the marker colour.
-pub fn quick_jump(
-    ui: &mut Ui,
-    rect: Rect,
-    cells: &[&str],
-    back: bool,
-    active: Option<usize>,
-) -> Option<JumpAction> {
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0, color::SURFACE_ALT);
-    painter.vline(
-        rect.left() + 0.5,
-        rect.y_range(),
-        Stroke::new(1.0, color::LINE),
-    );
-    let columns = ((rect.width() / QUICK_JUMP_CELL.x).round() as usize).max(1);
-    let per_column = cells.len().div_ceil(columns).max(1);
-    let top = rect.top() + if back { QUICK_JUMP_CELL.y } else { 0.0 };
-    // Few cells do not stretch into giant ones.
-    let cell = vec2(
-        rect.width() / columns as f32,
-        ((rect.bottom() - top) / per_column as f32).min(72.0),
-    );
-
-    let mut action = None;
-    let mut paint_cell =
-        |ui: &mut Ui, cell_rect: Rect, label: &str, marked: bool, tapped: JumpAction| {
-            let response = ui.interact(
-                cell_rect,
-                ui.scope_id().with(("jump", label)),
-                Sense::click(),
-            );
-            label_info(&response, label);
-            if marked {
-                painter.rect_filled(cell_rect.shrink(4.0), RADIUS_BADGE, color::MARKER);
-            }
-            if response.is_pointer_button_down_on() {
-                painter.rect_filled(cell_rect, 0, Color32::from_black_alpha(28));
-            }
-            let galley = text(ui, label, semibold(CHROME_FONT), color::INK_900);
-            paint_centered(&painter, cell_rect.center(), galley);
-            if response.clicked() {
-                action = Some(tapped);
-            }
-        };
-    if back {
-        let back_rect = Rect::from_min_max(rect.min, pos2(rect.right(), top));
-        paint_cell(
-            ui,
-            back_rect,
-            &format!("‹ {}", strings::JUMP_BACK),
-            false,
-            JumpAction::Back,
-        );
-        painter.hline(rect.x_range(), top - 0.5, Stroke::new(1.0, color::LINE));
-    }
-    for (index, label) in cells.iter().enumerate() {
-        let min = pos2(
-            rect.left() + (index / per_column) as f32 * cell.x,
-            top + (index % per_column) as f32 * cell.y,
-        );
-        paint_cell(
-            ui,
-            Rect::from_min_size(min, cell),
-            label,
-            active == Some(index),
-            JumpAction::Cell(index),
-        );
-    }
-    action
-}
-
 // ---------------------------------------------------------------------------
 // Recents
 
@@ -1134,7 +1092,7 @@ pub fn recents_line(ui: &Ui, rect: Rect, s: f32, entry: (&str, &str, &str, i64),
     let size = theme::secondary_size(s).min(26.0);
     let painter = ui.painter();
     if tinted {
-        painter.rect_filled(rect, 0, color::PRIMARY_TINT);
+        painter.rect_filled(rect, 0, color::SUCCESS_TINT);
     }
     let (time, name, course, cents) = entry;
     let y = rect.center().y;
@@ -1277,7 +1235,7 @@ pub enum SyncState<'a> {
 }
 
 /// The sync status chip for the header. `pending` is appended whenever above 0.
-/// `wrong_date` = it sits on the amber header instead of the dark one.
+/// `wrong_date` = it sits on the amber header instead of the white one.
 pub fn sync_chip(ui: &mut Ui, state: SyncState<'_>, pending: usize, wrong_date: bool) -> Response {
     let (width, label) = sync_chip_size(ui, state, pending);
     let (rect, response) = ui.allocate_exact_size(vec2(width, theme::TOUCH_MIN), Sense::click());
@@ -1322,18 +1280,17 @@ fn paint_sync_chip(
     let neutral = if wrong_date {
         color::WARN_INK
     } else {
-        color::ON_HEADER_DIM
+        color::INK_700
     };
     let (icon, ink, fill) = match state {
         SyncState::Synced(_) => (Icon::Check, neutral, None),
         SyncState::Syncing => (Icon::Sync, neutral, None),
-        // `offline` is too dark to read on the dark header: the lighter amber carries it there.
         SyncState::Offline => (
             Icon::Offline,
             if wrong_date {
                 color::WARN_INK
             } else {
-                color::WARN
+                color::OFFLINE
             },
             None,
         ),
@@ -1416,9 +1373,11 @@ pub fn header(ui: &mut Ui, rect: Rect, data: &Header<'_>) -> Option<HeaderAction
     let (fill, ink) = if data.wrong_date {
         (color::WARN, color::WARN_INK)
     } else {
-        (color::HEADER, Color32::WHITE)
+        (color::HEADER, color::ON_HEADER)
     };
     ui.painter().rect_filled(rect, 0, fill);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, theme::divider());
     let mut action = None;
 
     let gear = Rect::from_min_size(rect.min, vec2(56.0, rect.height()));
@@ -1498,16 +1457,17 @@ pub fn header(ui: &mut Ui, rect: Rect, data: &Header<'_>) -> Option<HeaderAction
 pub fn page_header(ui: &mut Ui, rect: Rect, title: &str, back: bool) -> bool {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, color::HEADER);
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::divider());
     paint_centered(
         &painter,
         rect.center(),
-        text(ui, title, semibold(CHROME_FONT), Color32::WHITE),
+        text(ui, title, semibold(CHROME_FONT), color::ON_HEADER),
     );
     if !back {
         return false;
     }
 
-    let label = text(ui, strings::BACK, semibold(CHROME_FONT), Color32::WHITE);
+    let label = text(ui, strings::BACK, semibold(CHROME_FONT), color::ON_HEADER);
     let back = Rect::from_min_size(
         rect.min,
         vec2(GAP + 24.0 + label.size().x + PAD, rect.height()),
@@ -1515,14 +1475,14 @@ pub fn page_header(ui: &mut Ui, rect: Rect, title: &str, back: bool) -> bool {
     let response = tap_target(ui, back, Sense::click());
     label_info(&response, strings::BACK);
     if response.is_pointer_button_down_on() {
-        painter.rect_filled(back.shrink(4.0), RADIUS, Color32::from_white_alpha(40));
+        painter.rect_filled(back.shrink(4.0), RADIUS, color::ACCENT_TINT);
     }
     icons::paint(
         &painter,
         Icon::ChevronLeft,
         pos2(back.left() + GAP + 12.0, back.center().y),
         24.0,
-        Color32::WHITE,
+        color::ON_HEADER,
     );
     paint_left(
         &painter,
@@ -1568,7 +1528,7 @@ pub fn toast(ui: &mut Ui, area: Rect, message: &str, undo: bool, opacity: f32) -
         );
         let response = undo.then(|| tap_target(ui, button, Sense::click()));
         let painter = ui.painter();
-        painter.rect_filled(rect, RADIUS_PANEL, color::HEADER);
+        painter.rect_filled(rect, RADIUS_PANEL, color::TOAST);
         let y = rect.center().y;
         // What can be taken back was done; anything else is a notice.
         let icon = if undo { Icon::Check } else { Icon::Info };
@@ -1591,7 +1551,7 @@ pub fn toast(ui: &mut Ui, area: Rect, message: &str, undo: bool, opacity: f32) -
                 button,
                 RADIUS,
                 fill,
-                Stroke::new(2.0, color::ON_HEADER_DIM),
+                Stroke::new(1.0, color::ON_TOAST_DIM),
                 StrokeKind::Inside,
             );
             icons::paint(

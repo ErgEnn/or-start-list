@@ -339,7 +339,6 @@ fn typing_on_the_mock_searches_and_marks_matches() {
         keyboard_open: true,
         query_empty: true,
         recents_expanded: true,
-        sheet_height: None,
     });
     let keys = keyboard::key_rects(regions.keyboard.expect("keyboard open"), KeyLayout::Search);
     let center = |c: char| {

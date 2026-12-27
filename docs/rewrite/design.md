@@ -96,6 +96,8 @@ Decisions on the points that report left open:
 
 ### 3.6 Screens
 
+**Changed after the owner's review and a user survey (2026-12-27); this overrides `research/06-ux.md` where they differ.** Registering a person is its own full screen: the list is not shown beside or behind it, and going back returns to the list as it was. The letter index is removed (nobody used it). Rows are not colour-coded; the payment group's name is shown on the row as a tag. Search is the dominant control. The look is plain Material, like the old app: white surfaces, near-black primary, a table with column headers.
+
 Specified in `research/06-ux.md`: layouts for both orientations, a docked registration panel instead of pop-ups, the in-app keyboard, colours, sizes and the Estonian string table.
 
 ### 3.7 Keyboard

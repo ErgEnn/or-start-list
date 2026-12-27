@@ -60,7 +60,7 @@ fn field(ui: &mut Ui, label: &str, prefix: &str, text: &str, active: bool) -> bo
         rect,
         RADIUS,
         color::SURFACE,
-        Stroke::new(2.0, outline),
+        Stroke::new(if active { 2.0 } else { 1.0 }, outline),
         StrokeKind::Inside,
     );
     let size = CHROME_FONT + 2.0;

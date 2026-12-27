@@ -506,6 +506,30 @@ impl Desk {
         self.tap(label);
     }
 
+    /// Scrolls the list with the wheel until the row `label` is on screen,
+    /// and a little further so the whole row is.
+    fn scroll_to(&mut self, label: &str) {
+        self.h.event(Event::PointerMoved(egui::pos2(300.0, 400.0)));
+        let wheel = |desk: &mut Desk, by: f32| {
+            desk.h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -by),
+                phase: TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            // The scroll is animated over a few frames.
+            desk.steps(8);
+        };
+        for _ in 0..600 {
+            if self.has(label) {
+                return wheel(self, 120.0);
+            }
+            wheel(self, 300.0);
+        }
+        panic!("{label} is not in the list");
+    }
+
     fn tap_at(&mut self, pos: Pos2) {
         self.h.event(touch(1, TouchPhase::Start, pos));
         self.h.event(touch(1, TouchPhase::End, pos));
@@ -524,7 +548,6 @@ impl Desk {
             keyboard_open: true,
             query_empty: true,
             recents_expanded: true,
-            sheet_height: None,
         });
         let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), KeyLayout::Search);
         self.type_on(&keys, text);
@@ -694,7 +717,7 @@ fn an_event_that_is_not_today_asks_once_then_the_header_stays_amber() {
     assert!(desk.has("Neljapäevak 11 · 12.12.2026"));
 
     // Saving does not ask again.
-    desk.tap("K");
+    desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     desk.tap("1");
     desk.save();
@@ -713,7 +736,7 @@ fn an_event_that_is_not_today_asks_once_then_the_header_stays_amber() {
 fn typing_searches_and_clearing_returns_to_the_list_where_it_was() {
     let mut desk = Desk::landscape();
     // Scroll the default list away from its top first.
-    desk.tap("S");
+    desk.scroll_to("Saar Aino");
     assert!(desk.has("Saar Aino") && !desk.has("Aas Aino"));
 
     desk.search("TAM");
@@ -750,6 +773,49 @@ fn the_filter_chips_narrow_the_list_to_one_group() {
     assert!(desk.has("Tamm Jüri") && !desk.has("Aas Aino"));
     desk.tap(strings::ALL);
     assert!(desk.has("Aas Andres"));
+}
+
+#[test]
+fn registering_takes_the_whole_screen_and_leaving_returns_to_the_list_as_it_was() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        // A filter and a scroll position to come back to.
+        desk.tap("TÜ");
+        desk.scroll_to("Tamm Mari");
+        assert!(!desk.has("Aas Aino"));
+        desk.tap("Tamm Mari");
+        for gone in [
+            strings::SEARCH_PLACEHOLDER,
+            strings::ALL,
+            "Tamm Mari",
+            "Aas Aino",
+        ] {
+            assert!(!desk.has(gone), "{gone} is not on the registration screen");
+        }
+        // The course, the amount and Save are there without scrolling.
+        for label in [
+            "1",
+            "5",
+            &format!("{} 2,00 €", strings::TO_PAY),
+            &desk.save_label(),
+        ] {
+            let rect = desk.h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?}");
+        }
+        desk.tap(strings::BACK);
+        assert!(desk.app().panel.is_none());
+        assert_eq!(desk.app().filter.as_deref(), Some(TU));
+        assert!(desk.has("Tamm Mari") && !desk.has("Aas Aino"));
+
+        // And the search with its text, still being typed.
+        desk.search("TAM");
+        desk.tap("Tamm Jüri");
+        assert!(!desk.has("Tamme Eha"));
+        desk.tap(strings::CANCEL);
+        assert_eq!(desk.app().query.text, "TAM");
+        assert!(desk.app().keyboard_open && desk.has("Tamme Eha"));
+    }
 }
 
 #[test]
@@ -865,7 +931,7 @@ fn registering_someone_found_by_search() {
 #[test]
 fn a_group_member_pays_the_group_price_and_the_amount_can_be_typed() {
     let mut desk = Desk::landscape();
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     // Covered by TÜ: "Muu" is preselected and 2,00 is left to pay.
     assert_eq!(
@@ -901,7 +967,7 @@ fn a_group_member_pays_the_group_price_and_the_amount_can_be_typed() {
 #[test]
 fn a_voucher_pays_and_is_gone_for_the_next_event() {
     let mut desk = Desk::landscape();
-    desk.tap("T");
+    desk.scroll_to("Tamm Jüri");
     desk.tap("Tamm Jüri");
     assert!(
         desk.has(&strings::vouchers_left(1)),
@@ -927,7 +993,7 @@ fn a_voucher_pays_and_is_gone_for_the_next_event() {
     desk.tap("Neljapäevak 12 · 19.12.2026");
     desk.tap("Neljapäevak 13");
     desk.tap(strings::OPEN_ANYWAY);
-    desk.tap("T");
+    desk.scroll_to("Tamm Jüri");
     desk.tap("Tamm Jüri");
     assert!(desk.has(&strings::vouchers_left(0)));
     desk.tap("1");
@@ -1028,7 +1094,7 @@ fn undo_cancels_a_new_registration_and_restores_a_changed_one() {
 
     // A change: Kask Peeter from course 2 to 4, and back.
     desk.tap(strings::CLEAR_SEARCH);
-    desk.tap("K");
+    desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     assert!(
         desk.has(strings::REMOVE_REGISTRATION),
@@ -1047,7 +1113,7 @@ fn undo_cancels_a_new_registration_and_restores_a_changed_one() {
 #[test]
 fn removing_a_registration_and_taking_that_back() {
     let mut desk = Desk::landscape();
-    desk.tap("K");
+    desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     desk.scroll_and_tap(strings::REMOVE_REGISTRATION);
     desk.wait("the removal", |app| app.panel.is_none());
@@ -1226,7 +1292,7 @@ fn a_failed_save_keeps_the_panel_open_and_says_not_saved() {
 #[test]
 fn a_restart_finds_everything_that_was_saved() {
     let mut desk = Desk::landscape();
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     desk.tap("5");
     desk.save();
@@ -1313,7 +1379,7 @@ fn shots(size: Vec2, suffix: &str) {
     desk.tap("Neljapäevak 11");
     shot(&mut desk.h, &format!("app_events_{suffix}.png"));
     desk.tap(strings::OPEN_ANYWAY);
-    desk.tap("K");
+    desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     shot(&mut desk.h, &format!("app_wrong_date_{suffix}.png"));
 }
@@ -1366,7 +1432,7 @@ fn shots_app_states() {
     drop(desk);
 
     let mut desk = Desk::new(LANDSCAPE, true, &THREE_EVENTS);
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     desk.tap("2");
     desk.fail_next_save.store(true, Ordering::SeqCst);
@@ -1550,7 +1616,7 @@ fn pairing_again_from_settings_keeps_what_the_tablet_holds() {
     desk.store
         .set_setting(Setting::PortalUrl("https://portaal.ee".into()));
     desk.wait("the setting", |app| !app.settings.portal_url.is_empty());
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     desk.tap("5");
     desk.save();
@@ -1603,7 +1669,7 @@ fn a_tablet_the_portal_refuses_says_so_and_goes_on_registering() {
         strings::pending_count(3)
     );
     assert!(desk.has(&chip));
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     desk.tap("5");
     desk.save();
@@ -1929,13 +1995,13 @@ fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
 
     desk.send(Msg::Si(SiEvent::Card(8_001_234)));
     assert_eq!(open_competitor(&desk), Some(MARI));
-    assert!(desk.has(strings::SI_READER), "nothing waits on the chip");
+    assert!(!desk.app().si_waiting, "nothing waits on the chip");
     desk.send(Msg::Si(SiEvent::CardRemoved));
     assert_eq!(open_competitor(&desk), Some(MARI));
 
     // A panel nobody touched gives way to the next card; here the same one again.
     desk.tap(strings::CANCEL);
-    desk.tap("K");
+    desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     desk.send(Msg::Si(SiEvent::Card(8_001_234)));
     assert_eq!(open_competitor(&desk), Some(MARI));
@@ -1965,7 +2031,10 @@ fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
     assert_eq!(open_competitor(&desk), None);
     assert_eq!(desk.app().query.text, "555");
     assert_eq!(toast(&desk), Some(strings::si_card_unknown(555).as_str()));
-    assert!(!desk.has(&strings::add_with_code("555")), "a card number is not a code to add someone under");
+    assert!(
+        !desk.has(&strings::add_with_code("555")),
+        "a card number is not a code to add someone under"
+    );
     // A card that only starts like someone's is not theirs.
     desk.send(Msg::Si(SiEvent::Card(800_123)));
     assert_eq!(
@@ -1984,6 +2053,8 @@ fn an_si_card_opens_its_owner_but_never_over_unsaved_input() {
     desk.tap(&chip("8001234"));
     assert_eq!(open_competitor(&desk), Some(MARI));
 
+    // The chip is on the main screen, not on the registration screen.
+    desk.tap(strings::CANCEL);
     desk.send(Msg::Si(SiEvent::Disconnected));
     assert!(desk.has(&chip("–")));
 }
@@ -2098,7 +2169,7 @@ fn shots_screens(size: Vec2, suffix: &str) {
     info_pages(&mut desk);
 
     // All registrations, with more than one payment method.
-    desk.tap("T");
+    desk.scroll_to("Tamm Mari");
     desk.tap("Tamm Mari");
     desk.tap("5");
     desk.save();

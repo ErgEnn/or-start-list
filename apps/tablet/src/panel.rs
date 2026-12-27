@@ -1,6 +1,7 @@
-//! The registration panel (docs/rewrite/research/06-ux.md §3.1): the right
-//! column in landscape, a bottom sheet in portrait. It renders a `DraftView`
-//! and calls the draft's setters; every rule lives in `or-core`.
+//! The registration screen (docs/rewrite/research/06-ux.md §3.1). It takes the
+//! whole window: who and which course first, the amount and Save in a column
+//! at the right (landscape) or across the bottom (portrait). It renders a
+//! `DraftView` and calls the draft's setters; every rule lives in `or-core`.
 
 use egui::scroll_area::ScrollSource;
 use egui::text::{LayoutJob, TextFormat};
@@ -62,8 +63,6 @@ pub struct Panel {
     pad: KeyboardState,
     /// Hardware-keyboard input for the active field, handed over by the screen.
     pub(crate) keys: Vec<KeyAction>,
-    /// Portrait: how tall the sheet wants to be. Known one frame late.
-    pub(crate) sheet_height: f32,
     /// Where the number pad was drawn last frame, if it is up.
     pub pad_rect: Option<Rect>,
     /// Not drawn yet: the body starts at its top, wherever the last panel was left.
@@ -119,7 +118,6 @@ impl Panel {
             failed: None,
             pad: KeyboardState::default(),
             keys: Vec::new(),
-            sheet_height: 640.0,
             pad_rect: None,
             fresh: true,
         }
@@ -357,11 +355,12 @@ fn number_field(
         color::SURFACE
     };
     let painter = ui.painter();
+    let width = if bad || active { 2.0 } else { 1.0 };
     painter.rect(
         rect,
         RADIUS,
         fill,
-        Stroke::new(2.0, outline),
+        Stroke::new(width, outline),
         StrokeKind::Inside,
     );
     let font = theme::content_size(s);
@@ -436,28 +435,21 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
 
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0, color::SURFACE);
-    if env.landscape {
-        painter.vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, color::LINE),
-        );
+    let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + 56.0);
+    let side_width = if env.landscape {
+        (0.36 * rect.width()).clamp(400.0, 480.0).round()
     } else {
-        painter.hline(
-            rect.x_range(),
-            rect.top() + 1.0,
-            Stroke::new(2.0, color::LINE_STRONG),
-        );
-    }
+        rest.width()
+    };
 
-    // Pinned under the scrolling body, bottom up: the buttons (with the
-    // wrong-date note), the amount to pay, the "not saved" banner, the pad.
+    // Pinned, bottom up: the buttons (with the wrong-date note), the amount
+    // to pay, the "not saved" banner, the pad.
     let note_height = if env.wrong_date.is_some() { 28.0 } else { 0.0 };
-    let price_height = (1.8 * f).max(theme::TOUCH_MIN);
+    let price_height = amount_size(f) + small + 3.0 * GAP;
     // NOT SAVED, what to do, and the reason as the store gave it: wrapped, never cut off.
     let banner_text = panel.failed.as_deref().map(|reason| {
         let mut job = LayoutJob::default();
-        job.wrap.max_width = rect.width() - 2.0 * PAD;
+        job.wrap.max_width = side_width - 2.0 * PAD;
         let headline = format!("{} · {}\n", strings::NOT_SAVED, strings::FAILED_SAVE_RETRY);
         job.append(
             &headline,
@@ -475,20 +467,34 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         .as_ref()
         .map_or(0.0, |text| text.size().y + 2.0 * GAP);
     let pad_size = panel.field.map_or(Vec2::ZERO, |_| {
-        keyboard::numpad_size(rect.width() - 2.0 * PAD)
+        keyboard::numpad_size(side_width - 2.0 * PAD)
     });
     let pinned = PANEL_FOOTER + note_height + price_height + banner_height + pad_size.y;
-    let mut slice = rect.bottom();
+    // Landscape: the form at the left, the amount and Save in a column at the
+    // right. Portrait: the form on top, the amount and Save across the bottom.
+    let (top, side) = if env.landscape {
+        rest.split_left_right_at_x(rest.right() - side_width)
+    } else {
+        rest.split_top_bottom_at_y((rest.bottom() - pinned).max(rest.top()))
+    };
+    painter.rect_filled(side, 0, color::SURFACE_ALT);
+    if env.landscape {
+        painter.vline(side.left() + 0.5, side.y_range(), theme::divider());
+    } else {
+        painter.hline(side.x_range(), side.top() + 0.5, theme::divider());
+    }
+    let mut slice = side.bottom();
     let mut take = |height: f32| {
         let bottom = slice;
-        slice = (slice - height).max(rect.top());
-        Rect::from_min_max(pos2(rect.left(), slice), pos2(rect.right(), bottom))
+        slice = (slice - height).max(side.top());
+        Rect::from_min_max(pos2(side.left(), slice), pos2(side.right(), bottom))
     };
     let footer = take(PANEL_FOOTER + note_height);
     let price_row = take(price_height);
     let banner = take(banner_height);
     let pad_row = take(pad_size.y);
-    let top = Rect::from_min_max(rect.min, pos2(rect.right(), slice));
+    // Landscape: the choices are read back right above them, when there is room.
+    let summary_rect = Rect::from_min_max(side.min, pos2(side.right(), slice));
 
     // Keys first, so this frame already shows what they did.
     let mut keys = std::mem::take(&mut panel.keys);
@@ -513,7 +519,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         fixing,
         tried,
         reveal,
-        sheet_height,
         fresh,
         ..
     } = &mut *panel;
@@ -524,7 +529,9 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         |problem: Problem, message: &'static str| (*tried && has(problem)).then_some(message);
     let mut edits: Vec<Edit> = Vec::new();
     let mut action = None;
-    let mut content_height = 0.0;
+    if widgets::page_header(ui, bar, strings::REGISTRATION, true) {
+        action = Some(Action::Close);
+    }
     // Scrolls a rect of the body into view once, when asked to.
     let mut reveal_rect = |ui: &Ui, rect: Rect| {
         if std::mem::take(reveal) {
@@ -532,12 +539,13 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         }
     };
 
-    region(ui, "panel", top.shrink2(vec2(PAD, 0.0)), |ui| {
+    let margin = if env.landscape { SECTION_GAP } else { PAD };
+    region(ui, "panel", top.shrink2(vec2(margin, 0.0)), |ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        ui.add_space(GAP);
+        ui.add_space(PAD);
         // Who: name, then the facts staff check against the person in front of them.
-        let name_width = ui.available_width() - 56.0;
-        let title_font = theme::title_size(s);
+        let name_width = ui.available_width();
+        let title_font = amount_size(f);
         let mut name = LayoutJob::default();
         match &view.competitor {
             Some(row) => {
@@ -627,9 +635,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
             }
         });
         ui.spacing_mut().interact_size.y = button_height;
-        let line = ui.cursor().top();
-        painter.hline(rect.x_range(), line, Stroke::new(1.0, color::LINE));
-        let head_height = line - top.top();
 
         let mut body = ScrollArea::vertical()
             .id_salt("body")
@@ -638,8 +643,10 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         if std::mem::take(fresh) {
             body = body.vertical_scroll_offset(0.0);
         }
-        let body = body.show(ui, |ui| {
-            ui.add_space(GAP);
+        body.show(ui, |ui| {
+            // Room for the scroll bar beside the widest rows.
+            ui.set_max_width(ui.available_width() - GAP);
+            ui.add_space(PAD);
 
             if view.is_new {
                 // Who they are: a code, then gender and birth year.
@@ -836,7 +843,13 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                 locked: view.course_locked && chosen != Some(view.courses.len()),
             });
             let mut selected = chosen;
-            if widgets::course_grid(ui, s, &options, &mut selected)
+            // Portrait has the height for rows of fewer, bigger buttons.
+            let min_cell = if env.landscape {
+                0.0
+            } else {
+                (ui.available_width() - 3.0 * GAP) / 4.0
+            };
+            if widgets::course_grid(ui, s, min_cell, &options, &mut selected)
                 && let Some(at) = selected
             {
                 let course = view
@@ -890,7 +903,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
 
             if view.existing.is_some() {
                 ui.add_space(SECTION_GAP - GAP);
-                let size = vec2(ui.available_width(), theme::control_height(s));
+                let size = vec2(ui.available_width().min(15.0 * f), theme::control_height(s));
                 if widgets::button(
                     ui,
                     size,
@@ -904,17 +917,12 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                     action = Some(Action::Remove);
                 }
             }
-            ui.add_space(GAP);
+            ui.add_space(PAD);
         });
-        content_height = head_height + body.content_size.y;
     });
 
-    let close_rect = Rect::from_min_size(
-        pos2(rect.right() - 60.0, rect.top() + 4.0),
-        Vec2::splat(56.0),
-    );
-    if widgets::icon_button(ui, close_rect, Icon::Close, strings::CLOSE, color::INK_700).clicked() {
-        action = Some(Action::Close);
+    if env.landscape {
+        summary(ui, summary_rect, s, &view);
     }
 
     if let Some(text) = banner_text {
@@ -927,11 +935,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     price(ui, price_row, s, &view, field, typed, &mut edits);
 
     region(ui, "panel-footer", footer, |ui| {
-        ui.painter().hline(
-            footer.x_range(),
-            footer.top() + 0.5,
-            Stroke::new(1.0, color::LINE),
-        );
         if let Some(date) = &env.wrong_date {
             let at = pos2(footer.right() - PAD, footer.top() + 6.0 + note_height / 2.0);
             let note = strings::wrong_date_save_note(date);
@@ -983,13 +986,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
             });
         });
     });
-
-    // Portrait: the sheet is as tall as its content; known one frame late.
-    let wanted = (content_height + pinned).round();
-    if !env.landscape && (wanted - *sheet_height).abs() > 0.5 {
-        *sheet_height = wanted;
-        ui.ctx().request_repaint();
-    }
 
     let new_without_birth = view.is_new && view.birth.is_none();
     if saving {
@@ -1082,8 +1078,65 @@ fn payer_line(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &
     }
 }
 
-/// The pinned price row: full price (or "restore" after a typed amount) at the
-/// left, the amount to pay at the right. Tapping the amount opens the pad.
+/// Size of the amount to pay: the biggest number on the screen.
+fn amount_size(f: f32) -> f32 {
+    (1.75 * f).min(56.0)
+}
+
+/// Landscape: the choices read back right above the amount, one line each. Left out
+/// when the column has no room for it (large text, the pad).
+fn summary(ui: &Ui, rect: Rect, s: f32, view: &DraftView<'_>) {
+    let f = theme::content_size(s);
+    let small = theme::secondary_size(s);
+    let line = (1.6 * f).max(theme::TOUCH_MIN);
+    let course = match &view.course {
+        Some(CourseChoice::Course(id)) => view
+            .courses
+            .iter()
+            .find(|course| course.id == *id)
+            .map(|course| course.name.as_str()),
+        Some(CourseChoice::Undecided) => Some(strings::COURSE_UNDECIDED),
+        None => None,
+    };
+    let method = match view.payer {
+        Some(group) if view.method == PaymentMethod::Other => {
+            format!("{} · {}", method_label(view.method), group.name)
+        }
+        _ => method_label(view.method).to_owned(),
+    };
+    let rows = [
+        (strings::COURSE, course),
+        (
+            strings::COMPETITION_GROUP,
+            view.group.map(|group| group.name.as_str()),
+        ),
+        (strings::PAYMENT_METHOD, Some(method.as_str())),
+    ];
+    if rect.height() < GAP + rows.len() as f32 * line {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    let (left, right) = (rect.left() + PAD, rect.right() - PAD);
+    let mut y = rect.bottom() - rows.len() as f32 * line;
+    painter.hline(left..=right, y - 0.5, theme::divider());
+    for (label, value) in rows {
+        let label = widgets::text(ui, label, regular(small), color::INK_700);
+        let room = right - left - label.size().x - PAD;
+        let value = match value {
+            Some(value) => widgets::elided(ui, value, semibold(f), color::INK_900, room),
+            None => widgets::text(ui, "–", regular(f), color::INK_500),
+        };
+        let center = y + line / 2.0;
+        widgets::paint_left(&painter, pos2(left, center), label);
+        widgets::paint_left(&painter, pos2(right - value.size().x, center), value);
+        y += line;
+        painter.hline(left..=right, y - 0.5, theme::divider());
+    }
+}
+
+/// The pinned amount: `Tasuda` and the full price (or "restore" after a typed
+/// amount) at the left, the amount to pay, large, at the right. Tapping the
+/// amount opens the pad.
 fn price(
     ui: &mut Ui,
     row: Rect,
@@ -1093,19 +1146,14 @@ fn price(
     typed: &str,
     edits: &mut Vec<Edit>,
 ) {
-    let rect = row.shrink2(vec2(PAD, 0.0));
+    let rect = row.shrink2(vec2(PAD, GAP));
     let f = theme::content_size(s);
     let small = theme::secondary_size(s);
     let y = rect.center().y;
     let editing = field == Some(Field::Amount);
     let bad = view.problems.contains(&Problem::BadAmount);
-    ui.painter().hline(
-        row.x_range(),
-        row.top() + 0.5,
-        Stroke::new(1.0, color::LINE),
-    );
 
-    // Right: `Tasuda 2,00 € ✎`.
+    // Right: `2,00 € ✎` in a box, as a field that can be typed into.
     let amount = match (editing, view.paid_text, view.paid) {
         (true, _, _) if !typed.is_empty() => typed.to_owned(),
         (_, Some(text), None) => text.to_owned(),
@@ -1118,14 +1166,15 @@ fn price(
         (false, false) => color::INK_900,
     };
     let label = format!("{} {amount} €", strings::TO_PAY);
-    let galley = ui.painter().layout_no_wrap(label.clone(), semibold(f), ink);
+    let galley =
+        (ui.painter()).layout_no_wrap(format!("{amount} €"), semibold(amount_size(f)), ink);
     let pencil = f * 0.9;
     let box_rect = Rect::from_min_max(
         pos2(
-            rect.right() - galley.size().x - pencil - 3.0 * GAP,
-            rect.top() + 4.0,
+            rect.right() - galley.size().x - pencil - 5.0 * GAP,
+            rect.top(),
         ),
-        pos2(rect.right(), rect.bottom() - 4.0),
+        rect.max,
     );
     let response = region(ui, "amount", box_rect, |ui| {
         widgets::tap_target(ui, box_rect, Sense::click())
@@ -1135,34 +1184,36 @@ fn price(
         edits.push(Edit::Activate(Field::Amount));
     }
     let painter = ui.painter().clone();
-    if editing || bad {
-        let outline = if bad { color::DANGER } else { color::ACCENT };
-        painter.rect(
-            box_rect,
-            RADIUS,
-            color::SURFACE,
-            Stroke::new(2.0, outline),
-            StrokeKind::Inside,
-        );
-    } else if response.is_pointer_button_down_on() {
-        painter.rect_filled(box_rect, RADIUS, theme::pressed(color::SURFACE));
-    }
-    let text_left = box_rect.left() + GAP;
-    painter.galley(pos2(text_left, y - galley.size().y / 2.0), galley, ink);
+    let outline = match (bad, editing) {
+        (true, _) => Stroke::new(2.0, color::DANGER),
+        (false, true) => Stroke::new(2.0, color::ACCENT),
+        (false, false) => theme::outline(),
+    };
+    let fill = if response.is_pointer_button_down_on() {
+        theme::pressed(color::SURFACE)
+    } else {
+        color::SURFACE
+    };
+    painter.rect(box_rect, RADIUS, fill, outline, StrokeKind::Inside);
+    painter.galley(
+        pos2(box_rect.left() + 2.0 * GAP, y - galley.size().y / 2.0),
+        galley,
+        ink,
+    );
     icons::paint(
         &painter,
         Icon::Pencil,
-        pos2(box_rect.right() - GAP - pencil / 2.0, y),
+        pos2(box_rect.right() - 2.0 * GAP - pencil / 2.0, y),
         pencil,
-        color::ACCENT,
+        color::INK_700,
     );
 
-    // Left: the full price, struck through when less is collected. After a
-    // typed amount: the way back to the default.
-    let left = Rect::from_min_max(rect.min, pos2(box_rect.left() - GAP, rect.bottom()));
+    // Left: `Tasuda` over the full price, struck through when less is
+    // collected. After a typed amount: the way back to the default.
+    let left = Rect::from_min_max(rect.min, pos2(box_rect.left() - PAD, rect.bottom()));
     if let (Some(_), Some(default)) = (view.paid_text, view.default_paid) {
         let label = strings::reset_amount(&strings::eur(default));
-        let size = vec2(left.width().min(220.0), left.height() - 8.0);
+        let size = vec2(left.width().min(240.0), left.height().min(64.0));
         let button = Rect::from_min_size(pos2(left.left(), y - size.y / 2.0), size);
         let reset = region(ui, "reset", button, |ui| {
             widgets::button(
@@ -1178,8 +1229,9 @@ fn price(
         if reset {
             edits.push(Edit::ResetPaid);
         }
-    } else if let Some(quote) = &view.quote {
-        let lower = view.paid.is_some_and(|paid| paid < quote.full_cents);
+    } else {
+        let lower = (view.quote.as_ref())
+            .is_some_and(|quote| view.paid.is_some_and(|paid| paid < quote.full_cents));
         let format = TextFormat {
             strikethrough: if lower {
                 Stroke::new(1.5, color::INK_700)
@@ -1188,24 +1240,37 @@ fn price(
             },
             ..TextFormat::simple(regular(small), color::INK_700)
         };
-        let amount = strings::eur(quote.full_cents);
-        let full = format!("{} {amount}", strings::FULL_PRICE);
         // Large text: the number alone, or nothing, rather than a cut-off label.
-        let fits = [full, amount]
-            .into_iter()
-            .map(|text| painter.layout_job(LayoutJob::single_section(text, format.clone())))
-            .find(|galley| galley.size().x <= left.width());
-        if let Some(galley) = fits {
+        let full = view.quote.as_ref().and_then(|quote| {
+            let amount = strings::eur(quote.full_cents);
+            [format!("{} {amount}", strings::FULL_PRICE), amount]
+                .into_iter()
+                .map(|text| painter.layout_job(LayoutJob::single_section(text, format.clone())))
+                .find(|galley| galley.size().x <= left.width())
+        });
+        let title = widgets::fitted(
+            ui,
+            strings::TO_PAY,
+            semibold(f),
+            color::INK_900,
+            left.width(),
+        );
+        let shift = full
+            .as_ref()
+            .map_or(0.0, |full| (full.size().y + 2.0) / 2.0);
+        let title_height = title.size().y;
+        widgets::paint_left(&painter, pos2(left.left(), y - shift), title);
+        if let Some(full) = full {
             painter.galley(
-                pos2(left.left(), y - galley.size().y / 2.0),
-                galley,
+                pos2(left.left(), y - shift + title_height / 2.0 + 2.0),
+                full,
                 color::INK_700,
             );
         }
     }
     if bad {
         painter.text(
-            pos2(box_rect.right(), rect.top() + 2.0),
+            pos2(box_rect.right(), row.top()),
             Align2::RIGHT_BOTTOM,
             strings::AMOUNT_INVALID,
             semibold(theme::LABEL_FONT),

@@ -281,6 +281,7 @@ impl App {
         // A list row as it will look.
         let (last_name, first_name, club) = strings::SAMPLE_ROW;
         egui::Frame::new()
+            .fill(color::SURFACE)
             .stroke(Stroke::new(1.0, color::LINE))
             .show(ui, |ui| {
                 let sample = RowData {
