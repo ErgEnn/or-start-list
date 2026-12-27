@@ -102,12 +102,14 @@ pub fn regions(input: &LayoutInput) -> Regions {
     let keyboard = input.keyboard_open.then(|| {
         // The keyboard gives or takes part of a row, so that the list ends on
         // a whole one instead of a row cut in half at the keys.
-        let mut height = keyboard_height(size.y);
+        // Landscape has four rows of keys, not five.
+        let rows = if landscape { 0.8 } else { 1.0 };
+        let mut height = (rows * keyboard_height(size.y)).round();
         let list = rest.height() - recents - height;
         let row = input.row_height.max(1.0);
         let cut = list.rem_euclid(row);
         if list > 0.0 && cut > 0.0 {
-            if height - (row - cut) >= KEYBOARD_MIN_HEIGHT {
+            if height - (row - cut) >= rows * KEYBOARD_MIN_HEIGHT {
                 height -= row - cut;
             } else {
                 height += cut;
@@ -219,9 +221,9 @@ mod tests {
         assert_eq!(r.dock.height(), 0.0);
         assert_eq!(
             r.keyboard.unwrap(),
-            Rect::from_min_max(pos2(0.0, 512.0), pos2(1280.0, 800.0))
+            Rect::from_min_max(pos2(0.0, 568.0), pos2(1280.0, 800.0))
         );
-        assert_eq!(r.list.height(), 5.0 * 56.0);
+        assert_eq!(r.list.height(), 6.0 * 56.0);
     }
 
     #[test]
@@ -250,8 +252,9 @@ mod tests {
                 assert_eq!(rows.fract(), 0.0, "{w}×{h} s = {s}: {rows} rows");
                 assert!(rows >= 2.0, "{w}×{h} s = {s}: {rows} rows");
                 let keyboard = r.keyboard.unwrap().height();
+                let least = if r.landscape { 0.8 } else { 1.0 } * KEYBOARD_MIN_HEIGHT;
                 assert!(
-                    (KEYBOARD_MIN_HEIGHT..=340.0 + row_height(s)).contains(&keyboard),
+                    (least..=340.0 + row_height(s)).contains(&keyboard),
                     "{w}×{h} s = {s}: keyboard {keyboard}"
                 );
             }

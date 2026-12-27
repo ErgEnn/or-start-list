@@ -15,9 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use egui::{Align2, Context, Rect, Ui, vec2};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use or_core::{
-    Change, CompetitorIdx, Date, Draft, Event, Filter, Hits, LocalEvent, Model, Registration,
-};
+use or_core::{Change, Date, Draft, Event, Filter, Hits, LocalEvent, Model, Registration};
 use or_si::{SiEvent, SiHandle};
 use or_store::{KeyboardMode, Setting, Settings, StoreEvent, StoreHandle};
 use or_sync::{SyncEvent, SyncHandle, SyncStatus};
@@ -147,14 +145,9 @@ pub struct App {
     /// The row to tint green, and since when.
     pub(crate) just_saved: Option<(String, Option<f64>)>,
     pub(crate) hits: Option<(String, Option<String>, u64, Hits)>,
-    /// For this revision: the tagged payment groups (name, colour) and which
-    /// of them each listed person shows.
-    #[allow(clippy::type_complexity)]
-    pub(crate) group_tags: Option<(
-        u64,
-        Vec<(String, egui::Color32)>,
-        std::collections::HashMap<CompetitorIdx, usize>,
-    )>,
+    /// For this revision: the longest last names and first names of the
+    /// directory, which the list's columns are sized for.
+    pub(crate) longest_names: Option<(u64, Vec<String>, Vec<String>)>,
     /// The query the search list was last scrolled to the top for.
     pub(crate) results_shown_for: String,
     pub(crate) keys: KeyboardState,
@@ -284,7 +277,7 @@ impl App {
             next_token: 0,
             just_saved: None,
             hits: None,
-            group_tags: None,
+            longest_names: None,
             results_shown_for: String::new(),
             keys: KeyboardState::default(),
         }

@@ -66,8 +66,11 @@ impl Query {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyLayout {
-    /// Digits, Estonian letters, `Peida` / `Tühik` / `Tühjenda`.
+    /// Portrait: digits, Estonian letters, `Peida` / `Tühik` / `Tühjenda`.
     Search,
+    /// Landscape: no digit row; the letters at the left, a number pad at the
+    /// right, across the whole width.
+    SearchWide,
     /// First-run setup (portal address, pairing code): the bottom row offers `. / :` instead of space.
     Setup,
     /// `1 2 3 / 4 5 6 / 7 8 9 / , 0 ⌫` for amounts, dates and codes.
@@ -98,48 +101,74 @@ pub fn numpad_size(available_width: f32) -> Vec2 {
     )
 }
 
+// The layouts, as they look. A letter or digit is a key; `_` is half a key of
+// empty space (it staggers the rows as on a keyboard); `⌫` is backspace. To move
+// a key, move its letter. Š and Ž have no keys: the search reads S and Z as both.
+const DIGIT_ROW: &str = "1234567890";
+const LETTER_ROWS: [&str; 3] = ["QWERTYUIOPÜÕ", "_ASDFGHJKLÖÄ_", "__ZXCVBNM-⌫"];
+/// Beside the letters in landscape. `0` is two keys wide.
+const SIDE_PAD_ROWS: [&str; 4] = ["123", "456", "789", "0⌫"];
+const NUMPAD_ROWS: [&str; 4] = ["123", "456", "789", ",0⌫"];
+
+/// A key (or, with `None`, empty space) and its width in units of its row.
+type Cell = (Option<KeyAction>, f32);
+
+/// The keys of a row written as above. A plain key is `unit` wide, backspace `backspace`.
+fn row(spec: &str, unit: f32, backspace: f32) -> Vec<Cell> {
+    spec.chars()
+        .map(|c| match c {
+            '_' => (None, 0.5),
+            '⌫' => (Some(KeyAction::Backspace), backspace),
+            c => (Some(KeyAction::Char(c)), unit),
+        })
+        .collect()
+}
+
 /// Key rectangles for a keyboard drawn in `rect`, in reading order.
 pub fn key_rects(rect: Rect, layout: KeyLayout) -> Vec<(Rect, KeyAction)> {
-    use KeyAction::{Backspace, Char, Clear, Hide};
+    use KeyAction::{Char, Clear, Hide};
 
-    let chars = |keys: &str, units: f32| -> Vec<(KeyAction, f32)> {
-        keys.chars().map(|c| (Char(c), units)).collect()
-    };
-    let rows: Vec<Vec<(KeyAction, f32)>> = match layout {
-        KeyLayout::Numpad => vec![
-            chars("123", 1.0),
-            chars("456", 1.0),
-            chars("789", 1.0),
-            vec![(Char(','), 1.0), (Char('0'), 1.0), (Backspace, 1.0)],
-        ],
+    let letters = || LETTER_ROWS.map(|spec| row(spec, 1.0, 3.0));
+    // Under the letters; as wide as a letter row (12 units).
+    let search_bottom = vec![
+        (Some(Hide), 2.0),
+        (Some(Char(' ')), 7.0),
+        (Some(Clear), 3.0),
+    ];
+    let rows: Vec<Vec<Cell>> = match layout {
+        KeyLayout::Numpad => NUMPAD_ROWS.map(|spec| row(spec, 1.0, 1.0)).into(),
+        KeyLayout::SearchWide => {
+            let mut rows = Vec::from(letters());
+            rows.push(search_bottom);
+            for (row_cells, pad) in rows.iter_mut().zip(SIDE_PAD_ROWS) {
+                row_cells.push((None, 0.5));
+                let digit = if pad.starts_with('0') { 3.0 } else { 1.5 };
+                row_cells.extend(row(pad, digit, 1.5));
+            }
+            rows
+        }
         KeyLayout::Search | KeyLayout::Setup => {
-            let mut letters = chars("ZXCVBNMŠŽ", 1.0);
-            letters.push((Backspace, 3.0));
             let bottom = if layout == KeyLayout::Search {
-                vec![(Hide, 2.0), (Char(' '), 7.0), (Clear, 3.0)]
+                search_bottom
             } else {
                 vec![
-                    (Hide, 2.0),
-                    (Char('.'), 3.0),
-                    (Char('/'), 2.0),
-                    (Char(':'), 2.0),
-                    (Clear, 3.0),
+                    (Some(Hide), 2.0),
+                    (Some(Char('.')), 3.0),
+                    (Some(Char('/')), 2.0),
+                    (Some(Char(':')), 2.0),
+                    (Some(Clear), 3.0),
                 ]
             };
-            vec![
-                chars("1234567890", 1.2),
-                chars("QWERTYUIOPÜÕ", 1.0),
-                chars("ASDFGHJKLÖÄ-", 1.0),
-                letters,
-                bottom,
-            ]
+            let mut rows = vec![row(DIGIT_ROW, 1.2, 1.2)];
+            rows.extend(letters());
+            rows.push(bottom);
+            rows
         }
     };
 
-    let width = if layout == KeyLayout::Numpad {
-        rect.width()
-    } else {
-        rect.width().min(KEYBOARD_MAX_WIDTH)
+    let width = match layout {
+        KeyLayout::Numpad | KeyLayout::SearchWide => rect.width(),
+        KeyLayout::Search | KeyLayout::Setup => rect.width().min(KEYBOARD_MAX_WIDTH),
     };
     // Cells tile this area; each key is its cell shrunk by half a gap, which leaves
     // the full gap between keys and the full padding at the edges.
@@ -152,10 +181,12 @@ pub fn key_rects(rect: Rect, layout: KeyLayout) -> Vec<(Rect, KeyAction)> {
         let mut x = area.left();
         for &(key, units) in row {
             let min = Pos2::new(x, area.top() + r as f32 * row_height);
-            keys.push((
-                Rect::from_min_size(min, vec2(units * unit, row_height)).shrink(GAP / 2.0),
-                key,
-            ));
+            if let Some(key) = key {
+                keys.push((
+                    Rect::from_min_size(min, vec2(units * unit, row_height)).shrink(GAP / 2.0),
+                    key,
+                ));
+            }
             x += units * unit;
         }
     }
@@ -407,13 +438,18 @@ mod tests {
                 })
                 .collect()
         };
+        // No Š or Ž; the dash ends the bottom letter row, as on an Estonian keyboard.
         assert_eq!(
             labels(KeyLayout::Search),
-            "1234567890QWERTYUIOPÜÕASDFGHJKLÖÄ-ZXCVBNMŠŽ "
+            "1234567890QWERTYUIOPÜÕASDFGHJKLÖÄZXCVBNM- "
         );
         assert_eq!(
             labels(KeyLayout::Setup),
-            "1234567890QWERTYUIOPÜÕASDFGHJKLÖÄ-ZXCVBNMŠŽ./:"
+            "1234567890QWERTYUIOPÜÕASDFGHJKLÖÄZXCVBNM-./:"
+        );
+        assert_eq!(
+            labels(KeyLayout::SearchWide),
+            "QWERTYUIOPÜÕ123ASDFGHJKLÖÄ456ZXCVBNM-789 0"
         );
         assert_eq!(labels(KeyLayout::Numpad), "123456789,0");
         // Every key is a comfortable target.
@@ -428,6 +464,65 @@ mod tests {
             assert!(
                 key_rect.width() >= 120.0 && key_rect.height() >= 56.0,
                 "{key_rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_are_staggered_as_on_a_keyboard() {
+        for (layout, w, h) in [
+            (KeyLayout::Search, 800.0, 340.0),
+            (KeyLayout::SearchWide, 1280.0, 232.0),
+        ] {
+            let keys = key_rects(Rect::from_min_size(Pos2::ZERO, vec2(w, h)), layout);
+            let x = |c: char| {
+                let (rect, _) = keys.iter().find(|(_, k)| *k == KeyAction::Char(c)).unwrap();
+                rect.center().x
+            };
+            // A sits under Q–W, Z under A–S … M under J–K.
+            for (below, left, right) in [('A', 'Q', 'W'), ('Z', 'A', 'S'), ('M', 'J', 'K')] {
+                assert!(
+                    x(left) < x(below) && x(below) < x(right),
+                    "{layout:?} {below}"
+                );
+            }
+            assert!(x('-') > x('M'));
+        }
+    }
+
+    #[test]
+    fn landscape_has_a_number_pad_instead_of_the_digit_row() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 232.0));
+        let keys = key_rects(rect, KeyLayout::SearchWide);
+        let find = |wanted: KeyAction| -> Vec<Rect> {
+            let found = keys.iter().filter(|(_, k)| *k == wanted);
+            found.map(|(r, _)| *r).collect()
+        };
+        let letters_end = find(KeyAction::Char('Õ'))[0].right();
+        // 1 2 3 over 4 5 6 over 7 8 9 over 0, right of every letter.
+        for (row, digits) in ["123", "456", "789", "0"].iter().enumerate() {
+            for digit in digits.chars() {
+                let key = find(KeyAction::Char(digit))[0];
+                assert!(key.left() > letters_end, "{digit}");
+                assert!(
+                    (key.top() - find(KeyAction::Char('1'))[0].top() - row as f32 * 55.5).abs()
+                        < 1.0
+                );
+            }
+        }
+        // Backspace both beside the letters and on the pad.
+        assert_eq!(find(KeyAction::Backspace).len(), 2);
+        // The whole width is used, and every key is a comfortable target.
+        let left = keys
+            .iter()
+            .map(|(r, _)| r.left())
+            .fold(f32::INFINITY, f32::min);
+        let right = keys.iter().map(|(r, _)| r.right()).fold(0.0, f32::max);
+        assert!((left - PADDING).abs() < 0.01 && (right - (1280.0 - PADDING)).abs() < 0.01);
+        for (key_rect, key) in &keys {
+            assert!(
+                key_rect.width() >= 48.0 && key_rect.height() >= 48.0,
+                "{key:?} {key_rect:?}"
             );
         }
     }

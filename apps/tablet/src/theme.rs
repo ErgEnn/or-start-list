@@ -35,10 +35,13 @@ pub mod color {
     /// Focus outlines, cursors and links: the primary grey, no second hue.
     pub const ACCENT: Color32 = INK_900;
     pub const ACCENT_TINT: Color32 = Color32::from_rgb(0xEE, 0xEE, 0xEE);
+    /// Highlighted text on the info pages.
     pub const MARKER: Color32 = Color32::from_rgb(0xFF, 0xE0, 0x66);
     pub const WARN: Color32 = Color32::from_rgb(0xFF, 0xC5, 0x3D);
     pub const WARN_INK: Color32 = Color32::from_rgb(0x3D, 0x2A, 0x00);
     pub const OFFLINE: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
+    /// The waterproof-map block: the one loud colour of the registration screen.
+    pub const WATERPROOF: Color32 = Color32::from_rgb(0x15, 0x65, 0xC0);
     pub const DANGER: Color32 = Color32::from_rgb(0xC6, 0x28, 0x28);
     /// Fill of the keyboard's function keys (Peida, Tühjenda, backspace).
     pub const KEY_ALT: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
@@ -80,6 +83,12 @@ pub fn regular(size: f32) -> FontId {
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+/// For numbers: EOL codes, years, card numbers, times, amounts in tables.
+/// Hack runs larger than Inter at the same size, hence the factor.
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace((size * 0.9).round())
 }
 
 /// Content font size `f` for text scale `s` (1.0–2.5).
@@ -132,9 +141,15 @@ fn fonts() -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Proportional, vec!["Inter-Regular".into()]);
+    // Numbers are set in Hack, so that digits line up; anything it lacks falls back to Inter.
+    let mono = include_bytes!("../assets/fonts/Hack-Regular.ttf");
     fonts
-        .families
-        .insert(FontFamily::Monospace, vec!["Inter-Regular".into()]);
+        .font_data
+        .insert("Hack".into(), Arc::new(FontData::from_static(mono)));
+    fonts.families.insert(
+        FontFamily::Monospace,
+        vec!["Hack".into(), "Inter-Regular".into()],
+    );
     fonts.families.insert(
         FontFamily::Name("semibold".into()),
         vec!["Inter-SemiBold".into()],
@@ -154,7 +169,7 @@ pub fn apply(ctx: &Context) {
         style.text_styles = [
             (TextStyle::Small, regular(CAPTION_FONT)),
             (TextStyle::Body, regular(CHROME_FONT)),
-            (TextStyle::Monospace, regular(CHROME_FONT)),
+            (TextStyle::Monospace, mono(CHROME_FONT)),
             (TextStyle::Button, semibold(CHROME_FONT)),
             (TextStyle::Heading, semibold(KEY_FONT)),
         ]

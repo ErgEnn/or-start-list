@@ -74,7 +74,7 @@ pub struct DraftView<'a> {
     pub method: PaymentMethod,
     /// Groups that cover the competitor, in display order.
     pub candidates: Vec<Payer>,
-    /// Groups staff may pick by hand: offered when no group covers the competitor.
+    /// The other groups, which staff may pick by hand.
     pub pickable: Vec<&'a PaymentGroup>,
     /// `None` until a competition group is selected. Its payer is who will be
     /// recorded: set only with method "other".
@@ -172,9 +172,13 @@ impl Draft {
     }
 
     /// Chooses who pays: one of the candidates, or a desk pick from `pickable`.
+    /// A group pays only with method "other", so picking one selects it.
     /// `None` goes back to the default.
     pub fn pick_payer(&mut self, payment_group_id: Option<&str>) {
         self.payer = payment_group_id.map(str::to_owned);
+        if self.payer.is_some() {
+            self.method = Some(PaymentMethod::Other);
+        }
         self.paid = None;
     }
 
@@ -218,11 +222,12 @@ impl Draft {
 
         let full = group.map(|group| group.price_cents);
         let candidates = full.map_or(Vec::new(), |full| model.payers(id, full));
-        let pickable: Vec<&PaymentGroup> = if candidates.is_empty() {
-            model.payment_groups().filter(|group| !group.auto_from_registrations).collect()
-        } else {
-            Vec::new()
-        };
+        // The portal may not show a fresh membership yet: any other group can be picked too.
+        let pickable: Vec<&PaymentGroup> = model
+            .payment_groups()
+            .filter(|group| !group.auto_from_registrations)
+            .filter(|group| !candidates.iter().any(|candidate| candidate.group_id == group.id))
+            .collect();
         // P7
         let covered = if candidates.is_empty() { PaymentMethod::Cash } else { PaymentMethod::Other };
         let method = self.method.or(existing.map(|registration| registration.payment_method)).unwrap_or(covered);
@@ -239,7 +244,7 @@ impl Draft {
                 })
             };
             let payer = match method {
-                PaymentMethod::Other => kept().or_else(|| rules::quote(full, &candidates).payer).or_else(picked),
+                PaymentMethod::Other => kept().or_else(picked).or_else(|| rules::quote(full, &candidates).payer),
                 _ => None,
             };
             Quote { full_cents: full, payer }

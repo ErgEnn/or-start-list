@@ -58,25 +58,51 @@ const TAG_FIRST: u8 = 3;
 const TAG_SI: u8 = 4;
 const TAG_CLUB: u8 = 5;
 
+/// How well a query word matched, best first (S6).
+const EXACT: u8 = 0;
+const FOLDED: u8 = 1;
+const INSIDE: u8 = 2;
+const TYPO: u8 = 3;
+/// A word of this many letters is also looked for inside names.
+const INSIDE_MIN_LETTERS: usize = 3;
+/// A word of this many letters may hold one typing error...
+const TYPO_MIN_LETTERS: usize = 4;
+/// ...when the search found fewer people than this without allowing one.
+const TYPO_BELOW: usize = 10;
+/// Marks a stored word whose typed form differs from the folded one.
+const HAS_TYPED: u8 = 0x80;
+
 #[derive(Debug)]
 struct Slot {
     competitor: Competitor,
     /// G5: last name, first name; the EOL code breaks ties.
     sort_key: (CollationKey, CollationKey),
-    /// Search record: every folded word of every field as
-    /// `[field tag][length][bytes]`, fields in rank order.
+    /// Search record: every word of every field as `[field tag][length][folded
+    /// bytes]`, fields in rank order. A word that folding changed (`šmigun`)
+    /// has [`HAS_TYPED`] set in its tag and `[length][typed bytes]` after it.
     words: Box<[u8]>,
 }
 
 impl Slot {
     fn new(competitor: Competitor) -> Slot {
+        // One length byte. No name has a 255-byte word; if one does, its start still matches.
+        fn push(words: &mut Vec<u8>, word: &str) {
+            let mut length = word.len().min(255);
+            while !word.is_char_boundary(length) {
+                length -= 1;
+            }
+            words.push(length as u8);
+            words.extend_from_slice(&word.as_bytes()[..length]);
+        }
         let mut words = Vec::new();
         let mut add = |tag: u8, field: &str| {
-            for word in text::tokens(field) {
-                // One length byte. No name has a 255-byte word; if one does, its start still matches.
-                let bytes = &word.as_bytes()[..word.len().min(255)];
-                words.extend_from_slice(&[tag, bytes.len() as u8]);
-                words.extend_from_slice(bytes);
+            for (typed, folded) in text::words(field) {
+                let differs = typed != folded;
+                words.push(if differs { tag | HAS_TYPED } else { tag });
+                push(&mut words, &folded);
+                if differs {
+                    push(&mut words, &typed);
+                }
             }
         };
         add(TAG_EOL, &competitor.id);
@@ -89,18 +115,51 @@ impl Slot {
     }
 }
 
-/// S2: the tag of the first word that starts with `token`. Words are stored in
-/// rank order, so the first match is also the best field.
-fn matched_field(record: &[u8], token: &[u8]) -> Option<u8> {
+/// A query word: as typed (lower-cased) and folded.
+struct Token {
+    typed: String,
+    folded: String,
+    letters: usize,
+}
+
+/// S2, S6: the best `(quality, field tag)` any word of the record gives the
+/// token. Words are stored in rank order, so among equals the first is kept.
+#[inline]
+fn best_match(record: &[u8], token: &Token, typos: bool) -> Option<(u8, u8)> {
+    let (typed, folded) = (token.typed.as_bytes(), token.folded.as_bytes());
+    let mut best: Option<(u8, u8)> = None;
     let mut rest = record;
-    while let [tag, length, after @ ..] = rest {
-        let (word, next) = after.split_at(*length as usize);
-        if word.starts_with(token) {
-            return Some(*tag);
+    while let [tagged, length, after @ ..] = rest {
+        let tag = tagged & !HAS_TYPED;
+        let (word, mut next) = after.split_at(*length as usize);
+        let mut word_typed = word;
+        if tagged & HAS_TYPED != 0
+            && let [length, after @ ..] = next
+        {
+            (word_typed, next) = after.split_at(*length as usize);
         }
         rest = next;
+        let name = tag == TAG_LAST || tag == TAG_FIRST;
+        // The first byte decides for most words, without a call.
+        let quality = if word.first() == folded.first() && word.starts_with(folded) {
+            if word_typed.starts_with(typed) {
+                return Some((EXACT, tag));
+            }
+            FOLDED
+        } else if !name {
+            continue;
+        } else if token.letters >= INSIDE_MIN_LETTERS && word.windows(folded.len()).any(|part| part == folded) {
+            INSIDE
+        } else if typos && token.letters >= TYPO_MIN_LETTERS && text::within_one_typo_bytes(folded, word) {
+            TYPO
+        } else {
+            continue;
+        };
+        if best.is_none_or(|found| quality < found.0) {
+            best = Some((quality, tag));
+        }
     }
-    None
+    best
 }
 
 /// Desk values that override the register.
@@ -625,52 +684,76 @@ impl Model {
         }
     }
 
-    /// S1–S5. `None` when the query holds no letters or digits: show [`Model::list`].
+    /// S1–S6. `None` when the query holds no letters or digits: show [`Model::list`].
     ///
     /// "All" searches the whole directory, a group filter its own list. Every
-    /// token must start a word of the EOL code, a name, an SI card or the club.
-    // shortcut: a plain scan of every record, about a millisecond at 50,000
+    /// word of the query must match a word of the EOL code, a name, an SI card
+    /// or the club. Best first (S6): a word that starts exactly as typed, then
+    /// one that does after folding (`s` for `š`), then, in names only, the
+    /// query inside a word. When that finds fewer than [`TYPO_BELOW`] people,
+    /// names within one typing error follow. Within a tier: S4.
+    // shortcut: a plain scan of every record, about two milliseconds at 50,000
     // people on a desktop. If it exceeds 8 ms on the tablet, add a first-letter
     // bitmask per record, then narrow from the previous result.
     pub fn search(&self, query: &str, filter: Filter) -> Option<Hits> {
-        let tokens = text::tokens(query);
-        let (first, rest) = tokens.split_first()?;
-        // (field matched by the first token, length of the EOL code if that matched, who)
-        let mut found: Vec<(u8, usize, CompetitorIdx)> = Vec::new();
-        let mut scan = |idx: CompetitorIdx, slot: &Slot| {
-            let record = &slot.words[..];
-            let Some(field) = matched_field(record, first.as_bytes()) else { return };
-            if rest.iter().all(|token| matched_field(record, token.as_bytes()).is_some()) {
-                let code_length = if field == TAG_EOL { slot.competitor.id.chars().count() } else { 0 };
-                found.push((field, code_length, idx));
+        let tokens: Vec<Token> = text::words(query)
+            .into_iter()
+            .map(|(typed, folded)| Token { letters: folded.chars().count(), typed, folded })
+            .collect();
+        tokens.first()?;
+        // (worst quality of a token, field matched by the first token, length
+        // of the EOL code if that matched, who)
+        type Hit = (u8, u8, usize, CompetitorIdx);
+        let scan = |found: &mut Vec<Hit>, typos: bool| {
+            let mut one = |idx: CompetitorIdx, slot: &Slot| {
+                let mut worst = EXACT;
+                let mut field = None;
+                for token in &tokens {
+                    let Some((quality, tag)) = best_match(&slot.words, token, typos) else { return };
+                    worst = worst.max(quality);
+                    field.get_or_insert(tag);
+                }
+                // The second pass adds only who the first did not find.
+                if let Some(field) = field.filter(|_| !typos || worst == TYPO) {
+                    let code_length = if field == TAG_EOL { slot.competitor.id.chars().count() } else { 0 };
+                    found.push((worst, field, code_length, idx));
+                }
+            };
+            match filter {
+                Filter::All => {
+                    for (at, slot) in self.slots.iter().enumerate() {
+                        if let Some(slot) = slot {
+                            one(CompetitorIdx(at as u32), slot);
+                        }
+                    }
+                }
+                Filter::Group(_) => {
+                    for &idx in self.list(filter) {
+                        if let Some(slot) = self.slot(idx) {
+                            one(idx, slot);
+                        }
+                    }
+                }
             }
         };
-        match filter {
-            Filter::All => {
-                for (at, slot) in self.slots.iter().enumerate() {
-                    if let Some(slot) = slot {
-                        scan(CompetitorIdx(at as u32), slot);
-                    }
-                }
-            }
-            Filter::Group(_) => {
-                for &idx in self.list(filter) {
-                    if let Some(slot) = self.slot(idx) {
-                        scan(idx, slot);
-                    }
-                }
-            }
+        let mut found: Vec<Hit> = Vec::new();
+        scan(&mut found, false);
+        if found.len() < TYPO_BELOW && tokens.iter().any(|token| token.letters >= TYPO_MIN_LETTERS) {
+            scan(&mut found, true);
         }
         let total = found.len();
-        let rank = |a: &(u8, usize, CompetitorIdx), b: &(u8, usize, CompetitorIdx)| {
-            (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| self.order(a.2, b.2))
-        };
+        let rank = |a: &Hit, b: &Hit| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)).then_with(|| self.order(a.3, b.3));
         if total > SEARCH_LIMIT {
             found.select_nth_unstable_by(SEARCH_LIMIT, rank);
             found.truncate(SEARCH_LIMIT);
         }
         found.sort_unstable_by(rank);
-        Some(Hits { total, ids: found.into_iter().map(|hit| hit.2).collect() })
+        Some(Hits { total, ids: found.into_iter().map(|hit| hit.3).collect() })
+    }
+
+    /// Everyone in the directory, in no particular order.
+    pub fn competitors(&self) -> impl Iterator<Item = &Competitor> {
+        self.slots.iter().flatten().map(|slot| &slot.competitor)
     }
 
     /// J1, J4: the letters present in a list and where each starts.

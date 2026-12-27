@@ -88,25 +88,25 @@ fn rollover_types_each_letter_once() {
     let mut h = typing_harness(0.25, "");
     // A↓ B↓ A↑ B↑, all inside one frame's worth of events each.
     h.event(touch(1, TouchPhase::Start, letter('Õ')));
-    h.event(touch(2, TouchPhase::Start, letter('Š')));
+    h.event(touch(2, TouchPhase::Start, letter('Ü')));
     h.event(touch(1, TouchPhase::End, letter('Õ')));
-    h.event(touch(2, TouchPhase::End, letter('Š')));
+    h.event(touch(2, TouchPhase::End, letter('Ü')));
     h.step();
-    assert_eq!(h.state().text, "ÕŠ");
+    assert_eq!(h.state().text, "ÕÜ");
     // A↓ B↓ B↑ A↑.
     h.event(touch(1, TouchPhase::Start, letter('A')));
     h.event(touch(2, TouchPhase::Start, letter('B')));
     h.event(touch(2, TouchPhase::End, letter('B')));
     h.event(touch(1, TouchPhase::End, letter('A')));
     h.step();
-    assert_eq!(h.state().text, "ÕŠAB");
+    assert_eq!(h.state().text, "ÕÜAB");
 }
 
 #[test]
 fn first_finger_is_not_typed_again_by_its_mouse_echo() {
     // A real touch screen reports the first finger twice: as a touch, then as a mouse press.
     let mut h = typing_harness(0.25, "");
-    let (a, b) = (letter('Ä'), letter('Ž'));
+    let (a, b) = (letter('Ä'), letter('Ö'));
     for event in [
         touch(7, TouchPhase::Start, a),
         Event::PointerMoved(a),
@@ -120,7 +120,7 @@ fn first_finger_is_not_typed_again_by_its_mouse_echo() {
         h.event(event);
     }
     h.step();
-    assert_eq!(h.state().text, "ÄŽ");
+    assert_eq!(h.state().text, "ÄÖ");
 }
 
 #[test]
@@ -340,7 +340,10 @@ fn typing_on_the_mock_searches_and_marks_matches() {
         recents_expanded: true,
         row_height: layout::row_height(h.state().text_scale),
     });
-    let keys = keyboard::key_rects(regions.keyboard.expect("keyboard open"), KeyLayout::Search);
+    let keys = keyboard::key_rects(
+        regions.keyboard.expect("keyboard open"),
+        KeyLayout::SearchWide,
+    );
     let center = |c: char| {
         keys.iter()
             .find(|&&(_, k)| k == KeyAction::Char(c))
@@ -364,6 +367,61 @@ fn typing_on_the_mock_searches_and_marks_matches() {
     h.get_by_label("Õunaaed Aino").click();
     h.run();
     assert!(h.state().panel.is_some() && !h.state().keyboard_open);
+}
+
+#[test]
+fn the_longest_name_is_shown_in_full_in_columns_sized_for_it() {
+    use or_tablet::widgets;
+    let last = ["Elavhõbe-Termomeeter".to_owned(), "Tamm".to_owned()];
+    let first = ["Peeter Eeter".to_owned(), "Mari".to_owned()];
+    let mut h = Harness::builder()
+        .with_size(LANDSCAPE)
+        .with_context_setup(theme::apply)
+        .build_ui(move |ui| {
+            for width in [1280.0, 800.0] {
+                for s in [1.0, 1.25, 1.5, 2.0, 2.5] {
+                    let courses = &mut ["1", "12", "?"].into_iter();
+                    let columns = widgets::list_columns(ui, width, s, &last, &first, courses);
+                    let at = format!("{width} wide at {s}: {columns:?}");
+                    // In order, apart, and clear of the registered mark.
+                    assert!(columns.eol_right < columns.last, "{at}");
+                    assert!(columns.last + columns.last_width < columns.first, "{at}");
+                    assert!(
+                        columns.first + columns.first_width <= width - columns.status,
+                        "{at}"
+                    );
+                    // Every letter of every name is laid out inside its column and row.
+                    let f = theme::content_size(s);
+                    for (names, font, room) in [
+                        (&last, theme::semibold(f), columns.last_width),
+                        (&first, theme::regular(f), columns.first_width),
+                    ] {
+                        for name in names {
+                            let galley = ui.painter().layout(
+                                name.clone(),
+                                font.clone(),
+                                theme::color::INK_900,
+                                room,
+                            );
+                            let letters: usize =
+                                galley.rows.iter().map(|row| row.glyphs.len()).sum();
+                            let breaks = galley.rows.len() - 1;
+                            assert!(!galley.elided, "{name} is cut, {at}");
+                            assert!(letters + breaks >= name.chars().count(), "{name}, {at}");
+                            assert!(galley.size().x <= room + 0.5, "{name}, {at}");
+                            assert!(galley.size().y <= columns.row_height, "{name}, {at}");
+                        }
+                    }
+                    // At the normal size nothing needs to wrap; the largest text in portrait does.
+                    if s <= 1.5 {
+                        assert_eq!(columns.row_height, layout::row_height(s), "{at}");
+                    } else if (width, s) == (800.0, 2.5) {
+                        assert!(columns.row_height > layout::row_height(s), "{at}");
+                    }
+                }
+            }
+        });
+    h.run();
 }
 
 // ---------------------------------------------------------------------------

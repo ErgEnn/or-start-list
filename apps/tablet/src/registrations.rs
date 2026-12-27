@@ -17,6 +17,8 @@ const COLUMNS: usize = 8;
 const NAME: usize = 2;
 /// Numbers line up at their right edge.
 const RIGHT_ALIGNED: [usize; 2] = [1, 6];
+/// Time, code and amount: in the monospaced font.
+const NUMBERS: [usize; 3] = [0, 1, 6];
 const COLUMN_GAP: f32 = 14.0;
 
 /// What each payment method collected, in the panel's order: (method, how
@@ -45,6 +47,7 @@ fn cells(
     cells: [&str; COLUMNS],
     font: FontId,
     ink: Color32,
+    titles: bool,
 ) {
     let painter = ui.painter_at(rect);
     for (column, cell) in cells.into_iter().enumerate() {
@@ -55,6 +58,8 @@ fn cells(
         };
         let weight = if column == NAME {
             semibold(font.size)
+        } else if NUMBERS.contains(&column) && !titles {
+            theme::mono(font.size)
         } else {
             font.clone()
         };
@@ -104,9 +109,13 @@ impl App {
                 // A very long group name is cut rather than given half the table.
                 labels.map(width).fold(0.0, f32::max).min(9.0 * font)
             };
+            let number = |label: &str| {
+                let galley = text(ui, label, theme::mono(font), color::INK_900);
+                galley.size().x
+            };
             let content = [
-                width(time),
-                width("0000000"),
+                number(time),
+                number("0000000"),
                 0.0,
                 longest(&mut model.courses().iter().map(|course| course.name.as_str())),
                 longest(&mut model.competition_groups().map(|group| group.name.as_str())),
@@ -115,7 +124,7 @@ impl App {
                         .iter()
                         .map(|method| method_label(*method)),
                 ),
-                width(&strings::eur(88_800)),
+                number(&strings::eur(88_800)),
                 longest(
                     &mut model
                         .payment_groups()
@@ -160,6 +169,7 @@ impl App {
             titles_text,
             semibold(LABEL_FONT),
             color::INK_700,
+            true,
         );
         ui.painter().hline(
             titles.x_range(),
@@ -216,6 +226,7 @@ impl App {
                             ],
                             regular(font),
                             color::INK_900,
+                            false,
                         );
                         ui.painter().hline(
                             rect.x_range(),

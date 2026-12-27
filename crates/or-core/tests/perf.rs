@@ -79,7 +79,7 @@ fn timings_at_50k() {
     model.apply([registration("today", 49_999)]);
     println!("one save applied (lists rebuilt): {:?}", started.elapsed());
 
-    for query in ["t", "tamm", "tamm ma", "1234", "õun ül", "zzz"] {
+    for query in ["t", "tamm", "tamm ma", "1234", "õun ül", "zzz", "sarlote", "amm", "tamn", "muller ma"] {
         let started = Instant::now();
         let hits = model.search(query, Filter::All).unwrap();
         println!("search {query:?}: {} hits in {:?}", hits.total, started.elapsed());

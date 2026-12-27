@@ -9,48 +9,98 @@ use proptest::prelude::*;
 
 // ---- search equals a naive reference ----
 
-fn words(field: &str) -> Vec<String> {
-    text::fold(field).split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+fn starts_with(word: &[char], token: &[char]) -> bool {
+    word.len() >= token.len() && word[..token.len()] == *token
 }
 
-fn starts_with(word: &str, token: &str) -> bool {
-    let mut letters = word.chars();
-    token.chars().all(|letter| letters.next() == Some(letter))
-}
-
-/// S1–S5 written the slow, obvious way: `(total, ids in order)`.
-fn reference(people: &[Competitor], query: &str) -> Option<(usize, Vec<String>)> {
-    let tokens = words(query);
-    tokens.first()?;
-    let mut found = Vec::new();
-    for person in people {
-        // In rank order: EOL code, last name, first name, SI cards, club.
-        let fields = [
-            words(&person.id),
-            words(&person.last_name),
-            words(&person.first_name),
-            person.si_cards.iter().flat_map(|card| words(card)).collect(),
-            words(&person.club),
-        ];
-        let field_of = |token: &String| fields.iter().position(|field| field.iter().any(|word| starts_with(word, token)));
-        if tokens.iter().all(|token| field_of(token).is_some()) {
-            let field = field_of(&tokens[0]).unwrap();
-            let code_length = if field == 0 { person.id.chars().count() } else { 0 };
-            found.push((field, code_length, person));
+/// Optimal string alignment distance: substitutions, insertions, deletions and
+/// swaps of neighbours, the textbook table.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut table = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            table[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let substituted = table[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                let mut best = (table[i - 1][j] + 1).min(table[i][j - 1] + 1).min(substituted);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = best.min(table[i - 2][j - 2] + 1);
+                }
+                best
+            };
         }
     }
+    table[a.len()][b.len()]
+}
+
+fn chars(text: &str) -> Vec<char> {
+    text.chars().collect()
+}
+
+/// S1–S6 written the slow, obvious way: `(total, ids in order)`.
+fn reference(people: &[Competitor], query: &str) -> Option<(usize, Vec<String>)> {
+    let tokens = text::words(query);
+    tokens.first()?;
+    // 0 exact start, 1 folded start, 2 inside a name, 3 one typing error in a name.
+    let quality = |field: usize, word: &(String, String), token: &(String, String), typos: bool| {
+        let (word_typed, word, token_typed, token) = (chars(&word.0), chars(&word.1), chars(&token.0), chars(&token.1));
+        let name = field == 1 || field == 2;
+        if starts_with(&word_typed, &token_typed) {
+            Some(0)
+        } else if starts_with(&word, &token) {
+            Some(1)
+        } else if name && token.len() >= 3 && word.windows(token.len()).any(|part| part == token) {
+            Some(2)
+        } else if name && typos && token.len() >= 4 && (0..=word.len()).any(|end| distance(&token, &word[..end]) <= 1) {
+            Some(3)
+        } else {
+            None
+        }
+    };
+    let pass = |typos: bool| {
+        let mut found = Vec::new();
+        for person in people {
+            // In rank order: EOL code, last name, first name, SI cards, club.
+            let fields = [
+                text::words(&person.id),
+                text::words(&person.last_name),
+                text::words(&person.first_name),
+                person.si_cards.iter().flat_map(|card| text::words(card)).collect(),
+                text::words(&person.club),
+            ];
+            let best = |token: &(String, String)| {
+                let all = fields.iter().enumerate().flat_map(|(field, words)| {
+                    words.iter().filter_map(move |word| Some((quality(field, word, token, typos)?, field)))
+                });
+                all.min()
+            };
+            let matches: Vec<(usize, usize)> = tokens.iter().filter_map(best).collect();
+            if matches.len() == tokens.len() {
+                let worst = matches.iter().map(|found| found.0).max().unwrap();
+                let field = matches[0].1;
+                let code_length = if field == 0 { person.id.chars().count() } else { 0 };
+                found.push((worst, field, code_length, person));
+            }
+        }
+        found
+    };
+    let mut found = pass(false);
+    if found.len() < 10 && tokens.iter().any(|token| token.1.chars().count() >= 4) {
+        found.extend(pass(true).into_iter().filter(|hit| hit.0 == 3));
+    }
     found.sort_by(|a, b| {
-        (a.0, a.1)
-            .cmp(&(b.0, b.1))
-            .then_with(|| text::compare(&a.2.last_name, &b.2.last_name))
-            .then_with(|| text::compare(&a.2.first_name, &b.2.first_name))
-            .then_with(|| a.2.id.cmp(&b.2.id))
+        (a.0, a.1, a.2)
+            .cmp(&(b.0, b.1, b.2))
+            .then_with(|| text::compare(&a.3.last_name, &b.3.last_name))
+            .then_with(|| text::compare(&a.3.first_name, &b.3.first_name))
+            .then_with(|| a.3.id.cmp(&b.3.id))
     });
-    Some((found.len(), found.iter().take(SEARCH_LIMIT).map(|hit| hit.2.id.clone()).collect()))
+    Some((found.len(), found.iter().take(SEARCH_LIMIT).map(|hit| hit.3.id.clone()).collect()))
 }
 
 // A small alphabet, so prefixes collide and diacritics meet their base letters.
-const NAME: &str = "[aäoõöuüsšzžtmkAÕŠTé]{1,4}([ -][aäoõuüsšmk]{1,3})?";
+const NAME: &str = "[aäoõöuüsšzžtmkAÕŠTé]{1,6}([ -][aäoõuüsšmk]{1,3})?";
 
 fn person() -> impl Strategy<Value = Competitor> {
     ("[0-9]{1,4}", NAME, NAME, "(|OK [oõiIlves]{1,4})", proptest::collection::vec("[0-9]{2,5}", 0..3)).prop_map(
@@ -69,7 +119,7 @@ proptest! {
     #[test]
     fn search_equals_the_naive_reference(
         people in proptest::collection::vec(person(), 0..40),
-        query in "[aäoõuüsšmkOÕ0-9]{0,3}( [aoõsšmk0-9]{1,2})?[ -]?",
+        query in "[aäoõuüsšzžmkOÕŠ0-9]{0,5}( [aoõsšmk0-9]{1,2})?[ -]?",
     ) {
         // The directory holds one person per code: the last one sent wins.
         let by_id: HashMap<String, Competitor> = people.into_iter().map(|person| (person.id.clone(), person)).collect();

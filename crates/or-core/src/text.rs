@@ -5,8 +5,9 @@
 //! * [`collation_key`] orders names the way an Estonian reader expects
 //!   (`a b … r s š z ž t u v w õ ä ö ü x y`). It keeps `š ž õ ä ö ü` as letters
 //!   of their own.
-//! * [`fold`] makes matching forgiving. It lower-cases and strips every
-//!   diacritic, so a search for `muller` finds `Müller` and `soot` finds `Sööt`.
+//! * [`fold`] makes matching forgiving. It lower-cases, reads `š ž` as `s z`
+//!   and strips foreign diacritics, so `sarlote` finds `Šarlote` and `egert`
+//!   finds `Égert`. `õ ä ö ü` stay distinct.
 
 use std::cmp::Ordering;
 
@@ -115,37 +116,75 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     collation_key(a).cmp(&collation_key(b))
 }
 
-/// Fold text for matching: lower-case and without any diacritics.
+/// Fold text for matching: lower-case, `š` as `s`, `ž` as `z`, and foreign
+/// diacritics stripped (`é` as `e`). The Estonian vowels `õ ä ö ü` stay letters
+/// of their own: `o` is not `õ`.
 ///
-/// `fold("Šmigun-Vähi") == "smigun-vahi"`.
+/// `fold("Šmigun-Vähi") == "smigun-vähi"`.
 pub fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for original in text.chars().flat_map(char::to_lowercase) {
-        if original.is_ascii() {
-            out.push(original);
-            continue;
-        }
-        if let Some(expansion) = expand_special(original) {
-            out.push_str(expansion);
-            continue;
-        }
-        for part in original.nfd() {
-            if !is_combining_mark(part) {
-                out.push(part);
-            }
+        match original {
+            _ if original.is_ascii() => out.push(original),
+            'õ' | 'ä' | 'ö' | 'ü' => out.push(original),
+            _ => match expand_special(original) {
+                Some(expansion) => out.push_str(expansion),
+                None => out.extend(original.nfd().filter(|part| !is_combining_mark(*part))),
+            },
         }
     }
     out
 }
 
-/// Split text into folded words. Anything that is not a letter or digit
-/// separates words, so `"Mari-Liis  O'Neil"` gives `mari`, `liis`, `o`, `neil`.
-pub fn tokens(text: &str) -> Vec<String> {
-    fold(text)
+/// Split text into words, each as `(typed, folded)`: lower-cased as written,
+/// and folded. Anything that is not a letter or digit separates words.
+pub fn words(text: &str) -> Vec<(String, String)> {
+    text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_owned)
+        .map(|word| (word.to_owned(), fold(word)))
+        .filter(|(_, folded)| !folded.is_empty())
         .collect()
+}
+
+/// The folded words of a text: `"Mari-Liis  O'Neil"` gives `mari`, `liis`, `o`, `neil`.
+pub fn tokens(text: &str) -> Vec<String> {
+    words(text).into_iter().map(|(_, folded)| folded).collect()
+}
+
+/// `typed` is within one typing error of the start of `word`: one letter
+/// substituted, missing, extra, or two neighbours swapped. Also true when
+/// `word` simply starts with `typed`.
+pub fn within_one_typo(typed: &str, word: &str) -> bool {
+    within_one_typo_bytes(typed.as_bytes(), word.as_bytes())
+}
+
+/// [`within_one_typo`] on UTF-8 bytes, for the search records.
+pub(crate) fn within_one_typo_bytes(typed: &[u8], word: &[u8]) -> bool {
+    /// A text split after its first letter.
+    fn split(text: &[u8]) -> (&[u8], &[u8]) {
+        let length = match text.first() {
+            None => 0,
+            Some(0..0xC0) => 1,
+            Some(0xC0..0xE0) => 2,
+            Some(0xE0..0xF0) => 3,
+            Some(_) => 4,
+        };
+        text.split_at(length.min(text.len()))
+    }
+    let mut same = typed.iter().zip(word).take_while(|(a, b)| a == b).count();
+    // Not in the middle of a letter.
+    while typed.get(same).is_some_and(|byte| byte & 0xC0 == 0x80) {
+        same -= 1;
+    }
+    let (a, b) = (&typed[same..], &word[same..]);
+    let ((a0, a1), (b0, b1)) = (split(a), split(b));
+    let swapped = || {
+        let ((x, a2), (y, b2)) = (split(a1), split(b1));
+        !x.is_empty() && a0 == y && x == b0 && b2.starts_with(a2)
+    };
+    // Substituted; missing; extra; swapped.
+    b1.starts_with(a1) || b1.starts_with(a) || b.starts_with(a1) || swapped()
 }
 
 /// The first `length` letters of a name, upper-cased, used by the quick-jump
@@ -217,13 +256,40 @@ mod tests {
     }
 
     #[test]
-    fn fold_strips_all_diacritics() {
-        assert_eq!(fold("Šmigun-Vähi"), "smigun-vahi");
-        assert_eq!(fold("SÖÖT"), "soot");
-        assert_eq!(fold("Õun Ülle"), "oun ulle");
-        assert_eq!(fold("Müller"), "muller");
+    fn fold_keeps_the_estonian_vowels() {
+        assert_eq!(fold("Šmigun-Vähi"), "smigun-vähi");
+        assert_eq!(fold("Žanna ŽŠ"), "zanna zs");
+        assert_eq!(fold("SÖÖT"), "sööt");
+        assert_eq!(fold("Õun Ülle"), "õun ülle");
+        assert_eq!(fold("Égert Åsa"), "egert asa");
         assert_eq!(fold("Łukasz Sørensen Weiß"), "lukasz sorensen weiss");
         assert_eq!(fold("12345"), "12345");
+    }
+
+    #[test]
+    fn words_keep_what_was_typed_beside_the_folded_form() {
+        assert_eq!(words("Šarlote-Õie"), vec![("šarlote".into(), "sarlote".into()), ("õie".into(), "õie".into())]);
+    }
+
+    #[test]
+    fn one_typing_error() {
+        for (typed, word) in [
+            ("tamm", "tammik"),  // a prefix
+            ("tamn", "tammik"),  // substituted
+            ("tmm", "tammik"),   // missing
+            ("taamm", "tammik"), // extra
+            ("tammx", "tamm"),   // extra at the end
+            ("atmm", "tamm"),    // swapped
+            ("tamm", "tamm"),
+            ("muller", "müller"),
+            ("oun", "õunapuu"),
+            ("õnu", "õunapuu"),
+        ] {
+            assert!(within_one_typo(typed, word), "{typed} {word}");
+        }
+        for (typed, word) in [("tann", "tammik"), ("mmat", "tamm"), ("tammxy", "tamm"), ("kask", "tamm"), ("ta", "")] {
+            assert!(!within_one_typo(typed, word), "{typed} {word}");
+        }
     }
 
     #[test]

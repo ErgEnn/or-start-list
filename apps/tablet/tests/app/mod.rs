@@ -57,6 +57,9 @@ const YLLE: &str = "8442";
 const PEETER: &str = "41002";
 /// The register knows neither gender nor birth date.
 const KARL: &str = "3310";
+/// `Elavhõbe-Termomeeter Peeter Eeter`, in TÜ: the longest name the list has to show.
+const LONG: &str = "30303";
+const LONG_NAME: &str = "Elavhõbe-Termomeeter Peeter Eeter";
 
 const SURNAMES: [&str; 28] = [
     "Aas",
@@ -213,6 +216,7 @@ fn core_rows(events: &[(&str, &str, &str)]) -> Vec<Change> {
         })
     };
     rows.push(member(MARI));
+    rows.push(member(LONG));
     rows.extend((0..336).filter(|n| n % 3 == 0).map(|n| member(&bulk(n).0)));
     for voucher in ["v1", "v2"] {
         rows.push(Row::Voucher(Voucher {
@@ -275,6 +279,14 @@ fn directory() -> Vec<Change> {
             "SK 100",
         ),
         person(KARL, "Sepp", "Karl", None, None, ""),
+        person(
+            LONG,
+            "Elavhõbe-Termomeeter",
+            "Peeter Eeter",
+            Some(Gender::Male),
+            Some("1980"),
+            "JOKA",
+        ),
     ];
     for n in 0..336 {
         let (id, name) = bulk(n);
@@ -428,7 +440,7 @@ impl Desk {
                 .as_ref()
                 .is_some_and(|status| status.last_error.is_some())
         });
-        assert_eq!(self.app().model.competitor_count(), 341);
+        assert_eq!(self.app().model.competitor_count(), 342);
     }
 
     /// The desk with its data downloaded, at the main screen (or the event list).
@@ -553,8 +565,46 @@ impl Desk {
             recents_expanded: true,
             row_height: layout::row_height(self.app().text_scale()),
         });
-        let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), KeyLayout::Search);
+        let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), self.key_layout());
         self.type_on(&keys, text);
+    }
+
+    /// Landscape has the number pad beside the letters.
+    fn key_layout(&self) -> KeyLayout {
+        if layout::is_landscape(self.size) {
+            KeyLayout::SearchWide
+        } else {
+            KeyLayout::Search
+        }
+    }
+
+    /// Gives today's event `count` courses, named `1` to `count`.
+    fn courses(&mut self, count: usize) {
+        let course = |n: usize| {
+            Change::Put(Row::Course(Course {
+                id: format!("{TODAY}-c{n}"),
+                event_id: TODAY.into(),
+                name: n.to_string(),
+                length_m: Some(1500 + 400 * n as u32),
+                points: None,
+                sort_order: n as i32,
+            }))
+        };
+        self.store.apply_page(Page {
+            lane: Lane::Core,
+            changes: (6..=count).map(course).collect(),
+            next_cursor: 2,
+            epoch: "epoch-1".into(),
+            lane_done: true,
+        });
+        self.wait("the courses", |app| app.model.courses().len() == count);
+    }
+
+    /// No label on the screen speaks of vouchers.
+    fn says_nothing_of_vouchers(&self) -> bool {
+        ["autšer", "AUTŠER"]
+            .iter()
+            .all(|word| self.h.query_all_by_label_contains(word).next().is_none())
     }
 
     /// Types on the pairing screen's keyboard.
@@ -915,7 +965,7 @@ fn every_registration_field_is_on_screen_without_scrolling() {
             assert!(!desk.has(strings::MORE_BELOW), "nothing is below the fold");
         };
         let fields = [
-            // Courses, competition groups, payment methods, the voucher payer.
+            // Courses, competition groups, payment methods, the payment groups.
             "1",
             "5",
             strings::COURSE_UNDECIDED,
@@ -926,7 +976,9 @@ fn every_registration_field_is_on_screen_without_scrolling() {
             strings::PAYMENT_DEBT,
             strings::PAYMENT_OTHER,
             strings::PAYMENT_STEBBY,
-            &strings::vouchers_left(1),
+            strings::NO_PAYMENT_GROUP,
+            "TÜ",
+            "Kool 21",
             strings::FIX_DATA,
             strings::CANCEL,
         ];
@@ -943,12 +995,12 @@ fn every_registration_field_is_on_screen_without_scrolling() {
 
         // Editing: the same, and the way to remove the registration.
         desk.tap("Tamm Jüri");
-        on_screen(&desk, &fields[..10]);
+        on_screen(&desk, &fields[..13]);
         on_screen(&desk, &[strings::REMOVE_REGISTRATION, strings::FIX_DATA]);
         // The number pad takes its room from the empty part, not from the fields.
         desk.tap(&format!("{} 0,00 €", strings::TO_PAY));
         assert!(desk.app().panel.as_ref().unwrap().pad_rect.is_some());
-        on_screen(&desk, &fields[..10]);
+        on_screen(&desk, &fields[..13]);
         on_screen(&desk, &[strings::REMOVE_REGISTRATION]);
     }
 }
@@ -1139,10 +1191,7 @@ fn a_voucher_pays_and_is_gone_for_the_next_event() {
     let mut desk = Desk::landscape();
     desk.scroll_to("Tamm Jüri");
     desk.tap("Tamm Jüri");
-    assert!(
-        desk.has(&strings::vouchers_left(1)),
-        "two vouchers, one left after this save"
-    );
+    assert!(desk.says_nothing_of_vouchers());
     assert_eq!(
         desk.save_label(),
         strings::save_with_amount(&strings::eur(0))
@@ -1165,7 +1214,7 @@ fn a_voucher_pays_and_is_gone_for_the_next_event() {
     desk.tap(strings::OPEN_ANYWAY);
     desk.scroll_to("Tamm Jüri");
     desk.tap("Tamm Jüri");
-    assert!(desk.has(&strings::vouchers_left(0)));
+    assert!(desk.says_nothing_of_vouchers());
     desk.tap("1");
     desk.save();
     assert_eq!(
@@ -1185,9 +1234,8 @@ fn a_voucher_pays_and_is_gone_for_the_next_event() {
     );
     // Picked by hand it is recorded as paid by the group without a voucher.
     desk.tap("1");
-    desk.tap(strings::PAYMENT_OTHER);
     desk.scroll_and_tap("Kool 21");
-    assert!(desk.has(strings::NO_VOUCHER));
+    assert!(desk.says_nothing_of_vouchers());
     desk.save();
     let saved = desk.registration(JYRI).unwrap();
     assert_eq!(
@@ -1198,6 +1246,204 @@ fn a_voucher_pays_and_is_gone_for_the_next_event() {
         ),
         (Some(SCHOOL), None, 0)
     );
+}
+
+#[test]
+fn a_payment_group_is_assigned_on_the_spot() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        // Mari is in TÜ; she says the school pays today. Every group is there to pick.
+        desk.search("TAMM M");
+        desk.tap("Tamm Mari");
+        for label in [strings::NO_PAYMENT_GROUP, "TÜ", "Kool 21"] {
+            let rect = desk.h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?}");
+        }
+        assert!(!desk.has("Varem käinud"), "an automatic group never pays");
+        assert_eq!(
+            desk.save_label(),
+            strings::save_with_amount(&strings::eur(200))
+        );
+        desk.tap("2");
+        desk.tap("Kool 21");
+        assert_eq!(
+            desk.save_label(),
+            strings::save_with_amount(&strings::eur(0))
+        );
+        assert!(desk.says_nothing_of_vouchers());
+        desk.save();
+        let saved = desk.registration(MARI).unwrap();
+        assert_eq!(
+            (
+                saved.paying_group_id.as_deref(),
+                saved.payment_method,
+                saved.paid_cents,
+                saved.voucher_id.as_deref()
+            ),
+            (Some(SCHOOL), PaymentMethod::Other, 0, None)
+        );
+
+        // In no group at all, paying cash: one tap on TÜ makes it "Muu" at the group's price.
+        let (id, name) = bulk(NOBODY);
+        desk.search("LILL AN");
+        desk.tap(&name);
+        desk.tap("1");
+        desk.tap("TÜ");
+        assert!(desk.has(strings::ADD_TO_GROUP_HINT));
+        desk.save();
+        let saved = desk.registration(&id).unwrap();
+        assert_eq!(
+            (
+                saved.paying_group_id.as_deref(),
+                saved.payment_method,
+                saved.paid_cents
+            ),
+            (Some(TU), PaymentMethod::Other, 200)
+        );
+        assert!(desk.log().iter().any(|event| matches!(event,
+            LocalEvent::GroupMemberAdded { payment_group_id, competitor_id }
+                if payment_group_id == TU && *competitor_id == id)));
+
+        // And back to no group: cash, the full price.
+        desk.tap(&name);
+        desk.tap(strings::NO_PAYMENT_GROUP);
+        assert_eq!(
+            desk.save_label(),
+            strings::save_with_amount(&strings::eur(800))
+        );
+        desk.save();
+        let saved = desk.registration(&id).unwrap();
+        assert_eq!(
+            (saved.paying_group_id.as_deref(), saved.payment_method),
+            (None, PaymentMethod::Cash)
+        );
+    }
+}
+
+#[test]
+fn nothing_on_the_tablet_speaks_of_vouchers() {
+    // Not a label, and not a text that is only painted: the strings are gone.
+    let strings = include_str!("../../src/strings.rs").to_lowercase();
+    assert!(!strings.contains("vautš") && !strings.contains("voucher"));
+}
+
+#[test]
+fn twelve_and_twenty_courses_fit_the_screen() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        for count in [12, 20] {
+            let mut desk = Desk::new(size, false, &THREE_EVENTS);
+            desk.courses(count);
+            desk.search("TAMM M");
+            desk.tap("Tamm Mari");
+            desk.steps(4);
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let mut buttons: Vec<Rect> = Vec::new();
+            let labels = (1..=count).map(|n| n.to_string());
+            for label in labels.chain([strings::COURSE_UNDECIDED.to_owned()]) {
+                let rect = desk.h.get_by_label(&label).rect();
+                assert!(
+                    screen.contains_rect(rect),
+                    "{count} courses in {size:?}: {label} at {rect:?}"
+                );
+                assert!(
+                    rect.height() >= 56.0 && rect.width() >= 56.0,
+                    "{count} courses in {size:?}: {label} is {:?}",
+                    rect.size()
+                );
+                assert!(
+                    buttons.iter().all(|other| !other.intersects(rect)),
+                    "{label} overlaps"
+                );
+                buttons.push(rect);
+            }
+            assert!(
+                !desk.has(strings::MORE_BELOW),
+                "{count} courses in {size:?} need no scrolling"
+            );
+            // The rest of the form is still there, and the last course can be taken.
+            for label in ["Vaba", strings::PAYMENT_CASH, "TÜ"] {
+                assert!(screen.contains_rect(desk.h.get_by_label(label).rect()));
+            }
+            desk.tap(&count.to_string());
+            desk.save();
+            assert_eq!(
+                course_of(desk.registration(MARI)),
+                Some(format!("{TODAY}-c{count}").as_str())
+            );
+        }
+    }
+}
+
+#[test]
+fn the_search_reads_s_and_z_as_their_carons_and_forgives_a_typing_error() {
+    let mut desk = Desk::new(PORTRAIT, false, &THREE_EVENTS);
+    // There are no Š and Ž keys: S and Z find them.
+    desk.search("SMIDT A");
+    assert!(desk.has("Šmidt Aino") && desk.has("Šmidt Andres"));
+    desk.tap(strings::CLEAR_SEARCH);
+    desk.search("ZUKOV E");
+    assert!(desk.has("Žukov Eha") && desk.has("Žukov Enn"));
+    desk.tap(strings::CLEAR_SEARCH);
+    // One letter off, and nothing else to show: the nearest names.
+    desk.search("TERMOMETER");
+    assert!(desk.has(LONG_NAME));
+}
+
+#[test]
+fn the_landscape_keyboard_has_a_number_pad() {
+    let mut desk = Desk::landscape();
+    desk.search("10234");
+    assert_eq!(desk.app().query.text, "10234");
+    assert!(desk.has("Tamm Mari"));
+    // The pad's own backspace: the last of the two on the keyboard.
+    let regions = layout::regions(&LayoutInput {
+        screen: Rect::from_min_size(Pos2::ZERO, LANDSCAPE),
+        keyboard_open: true,
+        recents_expanded: true,
+        row_height: layout::row_height(desk.app().text_scale()),
+    });
+    let keys = keyboard::key_rects(regions.keyboard.unwrap(), KeyLayout::SearchWide);
+    let backspaces: Vec<Rect> = (keys.iter())
+        .filter(|(_, key)| *key == KeyAction::Backspace)
+        .map(|(rect, _)| *rect)
+        .collect();
+    let digit = |c: char| {
+        keys.iter()
+            .find(|(_, key)| *key == KeyAction::Char(c))
+            .unwrap()
+            .0
+    };
+    assert!(backspaces[1].left() > digit('0').right() && backspaces[1].top() > digit('9').top());
+    desk.tap_at(backspaces[1].center());
+    assert_eq!(desk.app().query.text, "1023");
+    // Letters and digits in one go, without a digit row above the letters.
+    desk.tap(strings::CLEAR_SEARCH);
+    desk.search("TAMM");
+    desk.type_on_keyboard("-");
+    assert_eq!(desk.app().query.text, "TAMM-");
+    assert!(
+        digit('1').left()
+            > keys
+                .iter()
+                .find(|(_, key)| *key == KeyAction::Char('Õ'))
+                .unwrap()
+                .0
+                .right()
+    );
+}
+
+#[test]
+fn the_longest_name_has_a_row_like_any_other() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        desk.scroll_to(LONG_NAME);
+        let long = desk.h.get_by_label(LONG_NAME).rect();
+        let other = desk.h.get_by_label("Eller Aino").rect();
+        assert_eq!(long.size(), other.size());
+        desk.tap(LONG_NAME);
+        assert_eq!(open_competitor(&desk), Some(LONG));
+    }
 }
 
 #[test]
@@ -1554,6 +1800,57 @@ fn shots(size: Vec2, suffix: &str) {
     shot(&mut desk.h, &format!("app_wrong_date_{suffix}.png"));
 }
 
+/// The third feedback round: many courses, a payment group picked on the
+/// spot, the waterproof map, the longest name.
+fn shots_round_3(size: Vec2, suffix: &str) {
+    let mut desk = Desk::new(size, true, &THREE_EVENTS);
+    synced(&mut desk);
+    desk.scroll_to(LONG_NAME);
+    shot(&mut desk.h, &format!("app_long_name_{suffix}.png"));
+    desk.search("SMI");
+    shot(&mut desk.h, &format!("app_search_caron_{suffix}.png"));
+    desk.tap(strings::CLEAR_SEARCH);
+
+    // The waterproof map.
+    desk.search("ÕUNAP");
+    desk.tap("Õunapuu Ülle");
+    shot(&mut desk.h, &format!("app_waterproof_{suffix}.png"));
+    desk.save();
+    desk.tap(strings::CLEAR_SEARCH);
+
+    // An edit, with another payment group picked on the spot.
+    desk.search("TAMM M");
+    desk.tap("Tamm Mari");
+    desk.tap("2");
+    desk.save();
+    desk.tap("Tamm Mari");
+    desk.tap("Kool 21");
+    shot(&mut desk.h, &format!("app_group_on_the_spot_{suffix}.png"));
+    desk.tap(strings::CANCEL);
+    desk.tap(strings::CLEAR_SEARCH);
+
+    desk.search("TAMM J");
+    for count in [12, 20] {
+        desk.courses(count);
+        desk.tap("Tamm Jüri");
+        shot(&mut desk.h, &format!("app_courses_{count}_{suffix}.png"));
+        desk.tap(strings::CANCEL);
+    }
+}
+
+#[test]
+fn shots_app_round_3() {
+    let _gpu = gpu();
+    shots_round_3(LANDSCAPE, "landscape");
+    shots_round_3(PORTRAIT, "portrait");
+    // The largest text in portrait: the longest name wraps, every row grows with it.
+    let mut desk = Desk::new(PORTRAIT, true, &THREE_EVENTS);
+    desk.store.set_setting(Setting::TextScalePercent(167));
+    desk.wait("the setting", |app| app.settings.text_scale_percent == 167);
+    desk.scroll_to(LONG_NAME);
+    shot(&mut desk.h, "app_long_name_scale_2_5_portrait.png");
+}
+
 #[test]
 fn shots_app_landscape() {
     let _gpu = gpu();
@@ -1748,8 +2045,8 @@ fn the_first_run_pairs_and_downloads_before_the_desk_opens() {
     desk.download(&THREE_EVENTS);
     assert_eq!(desk.app().screen, Screen::Setup);
     assert!(desk.has(&format!("{} seeded", strings::DOWNLOAD_FAILED)) && desk.has(strings::RETRY));
-    desk.status(downloading(Lane::Directory, 9_659));
-    assert!(desk.has(&strings::downloading_directory(341, 10_000)));
+    desk.status(downloading(Lane::Directory, 9_658));
+    assert!(desk.has(&strings::downloading_directory(342, 10_000)));
 
     // Everything is here: the desk opens on today's event.
     desk.status(status(Link::Online));

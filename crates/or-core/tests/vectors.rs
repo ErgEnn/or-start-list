@@ -384,6 +384,40 @@ fn vector_19_desk_pick_of_a_plain_group_adds_the_member() {
     assert!(matches!(&events[..], [LocalEvent::RegistrationSaved { paying_group_id: Some(_), .. }]));
 }
 
+#[test]
+fn a_covered_competitor_can_still_be_given_another_group_at_the_desk() {
+    // A member of G (6,50) who was just added to H (2,50), which the portal does not show yet.
+    let mut desk = Desk::new(vec![
+        Row::PaymentGroup(group("G", 0, Some(650))),
+        Row::PaymentGroup(group("H", 1, Some(250))),
+        member("G", "100", None),
+    ]);
+    let mut draft = desk.open("100");
+    let view = draft.view(&desk.model);
+    assert_eq!((view.paid, view.payer.map(|group| group.id.as_str())), (Some(650), Some("G")));
+    assert_eq!(view.pickable.iter().map(|group| group.id.as_str()).collect::<Vec<_>>(), ["H"]);
+
+    draft.pick_payer(Some("H"));
+    let view = draft.view(&desk.model);
+    assert_eq!((view.paid, view.payer.map(|group| group.id.as_str())), (Some(250), Some("H")));
+    // Picking a group selects "other", also from cash.
+    let mut from_cash = desk.open("100");
+    from_cash.set_method(PaymentMethod::Cash);
+    from_cash.pick_payer(Some("H"));
+    assert_eq!(from_cash.view(&desk.model).method, PaymentMethod::Other);
+    // Back to the default: the group that covers them.
+    from_cash.pick_payer(None);
+    assert_eq!(from_cash.view(&desk.model).payer.map(|group| group.id.as_str()), Some("G"));
+
+    let events = desk.save(&draft);
+    assert!(matches!(&events[..], [
+        LocalEvent::GroupMemberAdded { payment_group_id, .. },
+        LocalEvent::RegistrationSaved { paid_cents: 250, paying_group_id: Some(payer), .. },
+    ] if payment_group_id == "H" && payer == "H"));
+    // Reopened, the pick is kept, now as a membership.
+    assert_eq!(desk.price(), (250, Some("H".into())));
+}
+
 // ---- vouchers and Stebby (design.md 3.8) ----
 
 fn one_voucher_desk(vouchers: &[&str]) -> Desk {
@@ -530,9 +564,13 @@ fn vectors_21_to_25_search() {
     let desk = directory();
     assert_eq!(desk.found("tamm ma"), ["100", "1001"]); // 21
     assert_eq!(desk.found("1234"), ["1234", "12345", "900"]); // 22: shortest code first, then the SI card
-    for query in ["õun", "oun", "ül õ", "ÕUN"] {
+    for query in ["õun", "ül õ", "ÕUN"] {
         assert_eq!(desk.found(query), ["12345"], "{query}"); // 23
     }
+    // 23, amended: õ is a letter of its own. `o` for `õ` is a typing error,
+    // found once the word is long enough to allow one.
+    assert!(desk.found("oun").is_empty());
+    assert_eq!(desk.found("ouna"), ["12345"]);
     assert_eq!(desk.found("liis"), ["77"]); // 24: any word of a field
     assert_eq!(desk.found("ilves"), ["78", "77"]); // 25: last name before club
     assert_eq!(desk.found("mari"), ["77", "100"]); // S4c: Saar before Tamm
@@ -542,6 +580,75 @@ fn vectors_21_to_25_search() {
     assert_eq!(desk.model.search(" - ", Filter::All), None);
     // S5: the total is reported.
     assert_eq!(desk.model.search("ta", Filter::All).unwrap().total, 2);
+}
+
+fn tiers() -> Desk {
+    Desk::new(vec![
+        Row::Competitor(person("1", "Saar", "Anna")),
+        Row::Competitor(person("2", "Šarlote", "Zanna")),
+        Row::Competitor(person("3", "Sarapuu", "Žanna")),
+        Row::Competitor(person("4", "Kask", "Šarlote")),
+        Row::Competitor(person("5", "Vassar", "Egert")),
+        Row::Competitor(person("6", "Müller", "Égert")),
+        Row::Competitor(person("7", "Zarapov", "Sass")),
+    ])
+}
+
+#[test]
+fn s6_s_and_z_match_their_carons_both_ways() {
+    let desk = tiers();
+    assert_eq!(desk.found("sarlote"), ["2", "4"]);
+    assert_eq!(desk.found("šarlote"), ["2", "4"]);
+    // Typed with the caron or without: both are found, the one as typed first.
+    // (Anna is `zanna` with a letter too many: a typing error, listed last.)
+    assert_eq!(desk.found("žanna"), ["3", "2", "1"]);
+    assert_eq!(desk.found("zanna"), ["2", "3", "1"]);
+    assert_eq!(desk.found("ŠAAR")[0], "1");
+    // A foreign diacritic folds to its base letter.
+    assert_eq!(desk.found("egert"), ["5", "6"]);
+    assert_eq!(desk.found("égert"), ["6", "5"]);
+    // The Estonian vowels do not: `u` is not `ü` (short of a typing error, below).
+    assert!(desk.found("mul").is_empty());
+    assert_eq!(desk.found("mül"), ["6"]);
+}
+
+#[test]
+fn s6_exact_then_folded_then_inside_then_one_typing_error() {
+    let desk = tiers();
+    // Exact: Saar, Sarapuu (last names), Sass (first name). Folded: Šarlote
+    // (last name), Šarlote (first name). `sa` is too short to look inside Vassar.
+    assert_eq!(desk.found("sa"), ["1", "3", "7", "2", "4"]);
+    // Three letters: also inside a name, after every word start.
+    assert_eq!(desk.found("sar"), ["3", "2", "4", "5"]);
+    assert_eq!(desk.found("šar"), ["2", "4", "3", "5"]);
+    // Inside names only: `23` is not looked for inside a code.
+    let numbers = Desk::new(vec![Row::Competitor(person("1234", "Kask", "Jaan"))]);
+    assert_eq!(numbers.found("123"), ["1234"]);
+    assert!(numbers.found("234").is_empty());
+
+    // One typing error, when little else is found: substituted, missing, extra, swapped.
+    assert_eq!(desk.found("muller"), ["6"]);
+    assert_eq!(desk.found("zarlote"), ["2", "4"]);
+    assert_eq!(desk.found("sarpuu"), ["3"]);
+    assert_eq!(desk.found("saarr"), ["1"]);
+    assert_eq!(desk.found("vsasar"), ["5"]);
+    // Ranked last: Sarapuu starts with `sara`, Zarapov is one letter off.
+    assert_eq!(desk.found("sarap"), ["3", "7"]);
+    // Every word must still match, each within its own error.
+    assert_eq!(desk.found("sarpuu zanna"), ["3"]);
+    assert!(desk.found("sarpuu egert").is_empty());
+    // Three letters are too few to guess at; two errors are too many.
+    assert!(desk.found("sxa").is_empty());
+    assert!(desk.found("sxrxpuu").is_empty());
+}
+
+#[test]
+fn s6_typing_errors_are_not_guessed_when_enough_is_found() {
+    let mut desk = tiers();
+    desk.model.apply((0..10).map(|n| Change::Put(Row::Competitor(person(&format!("9{n}"), "Sarap", "Jaan")))));
+    let found = desk.found("sarap");
+    assert_eq!(found.len(), 11, "ten Sarap and Sarapuu, not Zarapov: {found:?}");
+    assert!(!found.contains(&"7".to_owned()));
 }
 
 #[test]

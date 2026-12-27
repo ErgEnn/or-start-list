@@ -6,7 +6,6 @@ use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{
     Align, Align2, Color32, Key, Layout, Rect, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
-use or_core::text::{fold, tokens};
 use or_core::{Filter, RowView, SEARCH_LIMIT};
 use or_store::KeyboardMode;
 use or_sync::{Blocker, Link, SyncStatus};
@@ -19,8 +18,8 @@ use crate::panel::{self, Action};
 use crate::strings;
 use crate::theme::{self, CHROME_FONT, CHROME_SCALE, GAP, PAD, color, regular};
 use crate::widgets::{
-    self, ButtonKind, Header, HeaderAction, Marks, RecentsAction, RowData, RowState, SearchAction,
-    SiState, SyncState, region,
+    self, ButtonKind, Header, HeaderAction, ListColumns, RecentsAction, RowData, RowState,
+    SearchAction, SiState, SyncState, region,
 };
 
 /// Between the search field, which ends in ✕, and the SI button.
@@ -38,14 +37,17 @@ impl App {
         if self.panel.is_some() {
             // Registering takes the whole screen; the list comes back as it was.
             self.registration_panel(ui, screen, landscape, s);
-            let above_save = screen.with_max_y(screen.bottom() - layout::PANEL_FOOTER);
-            return self.show_toast(ui, above_save);
+            // A toast (the last save, with its undo) sits over the form's
+            // empty end, clear of the amount and Save.
+            let free = (self.panel.as_ref()).map_or(screen, |panel| panel.form_rect);
+            return self.show_toast(ui, free);
         }
+        let columns = self.list_columns(ui, screen.width(), s);
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open && self.settings.keyboard == KeyboardMode::App,
             recents_expanded: self.recents_expanded,
-            row_height: layout::row_height(s),
+            row_height: columns.row_height,
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -59,11 +61,16 @@ impl App {
         let table = regions.table_header.union(regions.list);
         let table = self.todays_event_banner(ui, table);
         let (titles, rows) = table.split_top_bottom_at_y(table.top() + layout::TABLE_HEADER);
-        widgets::list_header(ui, titles, s);
-        self.list(ui, rows, s);
+        widgets::list_header(ui, titles, &columns);
+        self.list(ui, rows, s, &columns);
 
         if let Some(rect) = regions.keyboard {
-            for action in keyboard::keyboard(ui, rect, KeyLayout::Search, &mut self.keys) {
+            let keys = if landscape {
+                KeyLayout::SearchWide
+            } else {
+                KeyLayout::Search
+            };
+            for action in keyboard::keyboard(ui, rect, keys, &mut self.keys) {
                 if action == KeyAction::Hide {
                     self.keyboard_open = false;
                 }
@@ -310,28 +317,39 @@ impl App {
         }
     }
 
-    /// Which payment group each listed person is tagged with: the first one
-    /// in portal order that has a colour (G4, what used to tint the row).
-    // or-core gives a row the colour but not the group: the names come from the group lists.
-    fn refresh_group_tags(&mut self) {
-        if matches!(&self.group_tags, Some((revision, _, _)) if *revision == self.revision) {
-            return;
+    /// The list's columns: sized once for the longest names in the whole
+    /// directory, so they stay put while the list scrolls or is searched.
+    fn list_columns(&mut self, ui: &Ui, width: f32, s: f32) -> ListColumns {
+        // shortcut: the longest by letter count stand in for the widest in
+        // pixels (16 of each); measure every name if a column ever cuts one.
+        const SAMPLES: usize = 16;
+        if !matches!(&self.longest_names, Some((revision, ..)) if *revision == self.revision) {
+            let longest = |name: fn(&or_core::Competitor) -> &String| {
+                let mut names: Vec<&str> =
+                    self.model.competitors().map(|c| name(c).as_str()).collect();
+                if names.len() > SAMPLES {
+                    names.select_nth_unstable_by_key(SAMPLES, |name| {
+                        std::cmp::Reverse(name.chars().count())
+                    });
+                    names.truncate(SAMPLES);
+                }
+                names.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            };
+            let (last, first) = (longest(|c| &c.last_name), longest(|c| &c.first_name));
+            self.longest_names = Some((self.revision, last, first));
         }
-        let mut groups = Vec::new();
-        let mut tags = std::collections::HashMap::new();
-        for group in self.model.payment_groups() {
-            let Some(color) = group.color else { continue };
-            for idx in self.model.list(Filter::Group(&group.id)) {
-                tags.entry(*idx).or_insert(groups.len());
-            }
-            groups.push((group.name.clone(), color32(color)));
-        }
-        self.group_tags = Some((self.revision, groups, tags));
+        let (_, last, first) = self.longest_names.as_ref().expect("just filled");
+        let courses = self
+            .model
+            .courses()
+            .iter()
+            .map(|course| course.name.as_str());
+        let mut courses = courses.chain([strings::COURSE_UNDECIDED]);
+        widgets::list_columns(ui, width, s, last, first, &mut courses)
     }
 
-    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32) {
+    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32, columns: &ListColumns) {
         self.refresh_hits();
-        self.refresh_group_tags();
         let now = ui.input(|input| input.time);
         let saved = self.just_saved.as_mut().and_then(|(id, since)| {
             let age = now - *since.get_or_insert(now);
@@ -350,12 +368,6 @@ impl App {
         let model = &self.model;
         let hits = self.hits.as_ref().map(|(.., hits)| hits);
         let ids = hits.map_or(model.list(filter_of(&self.filter)), |hits| &hits.ids);
-        let query_tokens = if hits.is_some() {
-            tokens(&self.query.text)
-        } else {
-            Vec::new()
-        };
-        let group_tags = self.group_tags.as_ref();
 
         let total = ids.len();
         let footer = match hits {
@@ -363,7 +375,7 @@ impl App {
             Some(hits) if hits.total > total => strings::search_limit(SEARCH_LIMIT),
             Some(_) => strings::found_count(total),
         };
-        let row_height = layout::row_height(s);
+        let row_height = columns.row_height;
         let mut opened = None;
         let mut offer_taken = false;
         // Nothing found: in a group, the search can go on among everyone; a
@@ -411,31 +423,21 @@ impl App {
                     };
                     let id = row.competitor.id.as_str();
                     let (last_name, first_name) = names(&row);
-                    let (marks, si) = search_marks(&query_tokens, &row);
-                    let birth_year = row.birth.map(|birth| birth.year().to_string());
                     let state = match &saved {
                         Some((saved_id, left)) if saved_id == id => RowState::JustSaved(*left),
                         _ => RowState::Normal,
                     };
-                    let group = group_tags
-                        .filter(|_| row.tint.is_some())
-                        .and_then(|(_, groups, tags)| groups.get(*tags.get(&ids[position])?))
-                        .map(|(name, color)| (name.as_str(), Some(*color)));
                     let data = RowData {
                         eol: id,
                         last_name,
                         first_name,
-                        birth_year: birth_year.as_deref().unwrap_or(""),
-                        club: &row.competitor.club,
-                        si: si.unwrap_or(""),
-                        group,
+                        group: row.tint.map(color32),
                         registered: row
                             .registration
                             .map(|_| row.course_name.unwrap_or(strings::COURSE_UNDECIDED)),
-                        marks,
                         state,
                     };
-                    if widgets::list_row(ui, s, &data).clicked() {
+                    if widgets::list_row(ui, s, columns, &data).clicked() {
                         opened = Some(id.to_owned());
                     }
                 }
@@ -547,20 +549,32 @@ impl App {
             let sums = painter.text(
                 pos2(rect.right() - PAD - 36.0, y),
                 Align2::RIGHT_CENTER,
-                sums.join("    "),
-                regular(size.min(20.0)),
+                sums.join("   "),
+                theme::mono(size.min(20.0)),
                 color::INK_700,
             );
+            // `(text, is a number)`
             let newest = match lines.first() {
-                Some((_, time, name, course, cents)) => {
-                    format!("{time}  {name} · {course} · {}", strings::eur(*cents))
-                }
-                None => strings::RECENTS_EMPTY.to_owned(),
+                Some((_, time, name, course, cents)) => vec![
+                    (format!("{time} "), true),
+                    (format!(" {name} · {course} · "), false),
+                    (strings::eur(*cents), true),
+                ],
+                None => vec![(strings::RECENTS_EMPTY.to_owned(), false)],
             };
-            let mut job =
-                egui::text::LayoutJob::simple_singleline(newest, regular(size), color::INK_900);
-            job.wrap =
-                egui::text::TextWrapping::truncate_at_width(sums.left() - 2.0 * PAD - rect.left());
+            let mut job = egui::text::LayoutJob::default();
+            for (text, number) in newest {
+                let font = if number {
+                    theme::mono(size)
+                } else {
+                    regular(size)
+                };
+                let format = egui::TextFormat::simple(font, color::INK_900);
+                job.append(&text, 0.0, format);
+            }
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            job.wrap.max_width = sums.left() - 2.0 * PAD - rect.left();
             let galley = painter.layout_job(job);
             painter.galley(
                 pos2(rect.left() + PAD, y - galley.size().y / 2.0),
@@ -661,34 +675,6 @@ fn sync_chip<'a>(status: Option<&SyncStatus>, last_ok: Option<&'a str>) -> (Sync
         (_, Link::Offline) => SyncState::Offline,
     };
     (state, status.pending as usize)
-}
-
-/// Which leading characters to mark: each query token marks the first field
-/// (EOL, last name, first name, SI card) that starts with it. A match further
-/// inside a name ("liis" in Mari-Liis) lists the row without a mark.
-fn search_marks<'a>(query_tokens: &[String], row: &RowView<'a>) -> (Marks, Option<&'a str>) {
-    let mut marks = Marks::default();
-    let mut si = None;
-    let competitor = row.competitor;
-    for token in query_tokens {
-        let length = token.chars().count();
-        let starts = |field: &str| fold(field).starts_with(token.as_str());
-        if marks.eol == 0 && starts(&competitor.id) {
-            marks.eol = length;
-        } else if marks.last_name == 0 && starts(&competitor.last_name) {
-            marks.last_name = length;
-        } else if marks.first_name == 0 && starts(&competitor.first_name) {
-            marks.first_name = length;
-        } else if let Some(card) = competitor
-            .si_cards
-            .iter()
-            .find(|card| si.is_none() && starts(card))
-        {
-            marks.si = length;
-            si = Some(card.as_str());
-        }
-    }
-    (marks, si)
 }
 
 fn empty_note(ui: &Ui, at: egui::Pos2, text: &str) {

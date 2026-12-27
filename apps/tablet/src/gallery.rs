@@ -17,8 +17,8 @@ use crate::theme::{
     self, CHROME_FONT, CHROME_SCALE, GAP, PAD, SECTION_GAP, color, regular, semibold,
 };
 use crate::widgets::{
-    self, ButtonKind, CourseOption, Header, HeaderAction, Marks, RowData, RowState, SearchAction,
-    SiState, SyncState, region,
+    self, ButtonKind, CourseOption, Header, HeaderAction, RowData, RowState, SearchAction, SiState,
+    SyncState, region,
 };
 
 const SEARCH_LIMIT: usize = 50;
@@ -165,6 +165,21 @@ impl Directory {
 
     fn len(&self) -> usize {
         self.surnames.len() * self.first_names.len()
+    }
+
+    /// What the list's columns are sized for.
+    fn longest_names(&self) -> (Vec<String>, Vec<String>) {
+        let longest = |names: &mut dyn Iterator<Item = &str>| {
+            names
+                .max_by_key(|name| name.chars().count())
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        };
+        (
+            longest(&mut self.surnames.iter().map(String::as_str)),
+            longest(&mut self.first_names.iter().copied()),
+        )
     }
 
     fn eol(index: usize) -> usize {
@@ -327,11 +342,14 @@ impl Gallery {
             self.registration_panel(ui, screen, index, s);
             return self.toast(ui, screen);
         }
+        let (last, first) = self.directory.longest_names();
+        let courses = &mut ["1", "2", "3", "5"].into_iter();
+        let columns = widgets::list_columns(ui, screen.width(), s, &last, &first, courses);
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open,
             recents_expanded: self.recents_expanded,
-            row_height: layout::row_height(s),
+            row_height: columns.row_height,
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -367,11 +385,16 @@ impl Gallery {
 
         self.search_row(ui, regions.search);
         self.chips_row(ui, regions.chips);
-        widgets::list_header(ui, regions.table_header, s);
-        self.list(ui, regions.list, s);
+        widgets::list_header(ui, regions.table_header, &columns);
+        self.list(ui, regions.list, s, &columns);
 
         if let Some(rect) = regions.keyboard {
-            for action in keyboard::keyboard(ui, rect, KeyLayout::Search, &mut self.keyboard) {
+            let keys = if regions.landscape {
+                KeyLayout::SearchWide
+            } else {
+                KeyLayout::Search
+            };
+            for action in keyboard::keyboard(ui, rect, keys, &mut self.keyboard) {
                 if action == KeyAction::Hide {
                     self.keyboard_open = false;
                 }
@@ -469,7 +492,7 @@ impl Gallery {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32) {
+    fn list(&mut self, ui: &mut Ui, rows_rect: Rect, s: f32, columns: &widgets::ListColumns) {
         if self.results_for != self.query.text {
             self.results = self.directory.search(&self.query.text);
             self.results_for.clone_from(&self.query.text);
@@ -491,8 +514,7 @@ impl Gallery {
         } else {
             strings::found_count(total)
         };
-        let query_chars = fold(self.query.text.trim()).chars().count();
-        let row_height = layout::row_height(s);
+        let row_height = columns.row_height;
 
         let mut opened = None;
         region(ui, "list", rows_rect, |ui| {
@@ -517,32 +539,15 @@ impl Gallery {
                         position
                     };
                     let person = self.directory.person(index);
-                    let mut marks = Marks::default();
-                    if searching {
-                        let query = fold(self.query.text.trim());
-                        if person.eol.starts_with(&query) {
-                            marks.eol = query_chars;
-                        } else if fold(person.last_name).starts_with(&query) {
-                            marks.last_name = query_chars;
-                        } else {
-                            marks.first_name = query_chars;
-                        }
-                    }
                     let row = RowData {
                         eol: &person.eol,
                         last_name: person.last_name,
                         first_name: person.first_name,
-                        birth_year: &person.birth_year,
-                        club: person.club,
-                        si: "",
-                        group: person
-                            .group
-                            .map(|group| (GROUPS[group].0, Some(GROUPS[group].1))),
+                        group: person.group.map(|group| GROUPS[group].1),
                         registered: person.registered,
-                        marks,
                         state: RowState::Normal,
                     };
-                    if widgets::list_row(ui, s, &row).clicked() {
+                    if widgets::list_row(ui, s, columns, &row).clicked() {
                         opened = Some(index);
                     }
                 }
@@ -651,7 +656,7 @@ impl Gallery {
                 .show(ui, |ui| {
                     ui.add_space(PAD);
                     widgets::section_label(ui, strings::COURSE, None);
-                    widgets::course_grid(ui, s, 0.0, &COURSES, &mut self.course);
+                    widgets::course_grid(ui, s, 0.0, f32::INFINITY, &COURSES, &mut self.course);
 
                     ui.add_space(SECTION_GAP - GAP);
                     widgets::section_label(ui, strings::COMPETITION_GROUP, None);
@@ -680,11 +685,6 @@ impl Gallery {
                                 egui::RichText::new(strings::paying_group("")).font(regular(f)),
                             );
                             widgets::badge(ui, s, Some(GROUPS[0].1), None, GROUPS[0].0);
-                            ui.label(
-                                egui::RichText::new(strings::vouchers_left(2))
-                                    .font(regular(theme::secondary_size(s)))
-                                    .color(color::INK_700),
-                            );
                         });
                     }
 
@@ -981,7 +981,7 @@ impl Gallery {
         widgets::section_label(ui, strings::COURSE, Some(strings::COURSE_REQUIRED));
         let mut courses = COURSES;
         courses[4].locked = true;
-        widgets::course_grid(ui, s, 0.0, &courses, &mut self.course);
+        widgets::course_grid(ui, s, 0.0, f32::INFINITY, &courses, &mut self.course);
 
         ui.add_space(PAD);
         widgets::section_label(ui, strings::PAYMENT_METHOD, None);
@@ -1014,7 +1014,7 @@ impl Gallery {
                 eol: "20871",
                 last_name: "Aavik",
                 first_name: "Jüri",
-                group: Some((GROUPS[0].0, Some(GROUPS[0].1))),
+                group: Some(GROUPS[0].1),
                 registered: Some("3"),
                 ..Default::default()
             },
@@ -1022,43 +1022,26 @@ impl Gallery {
                 eol: "3310",
                 last_name: "Allik",
                 first_name: "Karl",
-                group: Some((GROUPS[1].0, Some(GROUPS[1].1))),
+                group: Some(GROUPS[1].1),
                 ..Default::default()
             },
             RowData {
                 eol: "10234",
                 last_name: "Tamm",
                 first_name: "Mari",
-                birth_year: "1987",
-                club: "OK Võru",
-                marks: Marks {
-                    last_name: 3,
-                    ..Default::default()
-                },
                 ..Default::default()
             },
             RowData {
                 eol: "10977",
                 last_name: "Tamme",
                 first_name: "Jüri",
-                birth_year: "1961",
-                club: "Tartu OK",
                 registered: Some("3"),
-                marks: Marks {
-                    last_name: 3,
-                    ..Default::default()
-                },
                 ..Default::default()
             },
             RowData {
                 eol: "8442",
                 last_name: "Õunapuu",
                 first_name: "Ülle",
-                si: "8001234",
-                marks: Marks {
-                    si: 4,
-                    ..Default::default()
-                },
                 ..Default::default()
             },
             RowData {
@@ -1080,8 +1063,6 @@ impl Gallery {
                 eol: "1234567",
                 last_name: "Kuusemäe-Järvesalu",
                 first_name: "Kristjan-Hendrik",
-                birth_year: "2009",
-                club: "Orienteerumisklubi Kape",
                 ..Default::default()
             },
         ];
@@ -1090,9 +1071,13 @@ impl Gallery {
             let top = ui.cursor().top();
             let (titles, _) =
                 ui.allocate_exact_size(vec2(width, layout::TABLE_HEADER), Sense::hover());
-            widgets::list_header(ui, titles, s);
+            let last: Vec<String> = rows.iter().map(|row| row.last_name.to_owned()).collect();
+            let first: Vec<String> = rows.iter().map(|row| row.first_name.to_owned()).collect();
+            let courses = &mut ["2", "3"].into_iter();
+            let columns = widgets::list_columns(ui, width, s, &last, &first, courses);
+            widgets::list_header(ui, titles, &columns);
             for row in &rows {
-                widgets::list_row(ui, s, row);
+                widgets::list_row(ui, s, &columns, row);
             }
             let frame = Rect::from_min_max(
                 pos2(ui.max_rect().left(), top),

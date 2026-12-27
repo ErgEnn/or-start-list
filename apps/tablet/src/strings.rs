@@ -12,7 +12,6 @@ pub const NO_COMPETITORS_FOUND: &str = "Võistlejaid ei leitud.";
 pub const LIST_EMPTY: &str = "Nimekiri on tühi. Otsi võistlejat nime või EOL koodi järgi.";
 pub const LAST_NAME: &str = "Perekonnanimi";
 pub const FIRST_NAME: &str = "Eesnimi";
-pub const BORN_SHORT: &str = "Sünd";
 pub const EOL_SHORT: &str = "EOL";
 pub const KB_SPACE: &str = "Tühik";
 pub const KB_CLEAR: &str = "Tühjenda";
@@ -27,7 +26,6 @@ pub const RECENTS_EMPTY: &str = "Registreerimisi veel pole.";
 pub const COMPETITOR_DATA: &str = "Võistleja andmed";
 pub const EOL_CODE: &str = "EOL kood";
 pub const SI_CODE: &str = "SI kood";
-pub const CLUB: &str = "Klubi";
 pub const GENDER: &str = "Sugu";
 pub const MALE: &str = "Mees";
 pub const FEMALE: &str = "Naine";
@@ -56,9 +54,9 @@ pub const PAYMENT_DEBT: &str = "Võlg";
 pub const PAYMENT_OTHER: &str = "Muu";
 /// Paid outside the system: the amount to pay is 0.
 pub const PAYMENT_STEBBY: &str = "Stebby";
-/// A paying group chosen at the desk for someone who holds no voucher for it.
-pub const NO_VOUCHER: &str = "Vautšerita";
 pub const PAYMENT_GROUP: &str = "Maksegrupp";
+/// The first choice of the payment groups: nobody else pays.
+pub const NO_PAYMENT_GROUP: &str = "Grupita";
 pub const ADD_TO_GROUP_HINT: &str = "Võistleja lisatakse sellesse gruppi.";
 pub const FULL_PRICE: &str = "Täishind";
 pub const TO_PAY: &str = "Tasuda";
@@ -130,7 +128,7 @@ pub const KEYBOARD_NONE: &str = "Füüsiline klaviatuur";
 pub const TEXT_SMALLER: &str = "Väiksem tekst";
 pub const TEXT_LARGER: &str = "Suurem tekst";
 /// The sample row under the text-size buttons: last name, first name, club.
-pub const SAMPLE_ROW: (&str, &str, &str) = ("Tamm", "Mari", "OK Võru");
+pub const SAMPLE_ROW: (&str, &str) = ("Tamm", "Mari");
 pub const SI_READER: &str = "SI";
 pub const SI_READER_TITLE: &str = "SI lugeja";
 pub const SI_CONNECTED: &str = "SI lugeja ühendatud";
@@ -207,11 +205,6 @@ pub fn registered_at(time: &str) -> String {
 
 pub fn paying_group(group: &str) -> String {
     format!("Maksab: {group}")
-}
-
-/// Shown next to the paying group in the registration panel.
-pub fn vouchers_left(count: usize) -> String {
-    format!("Vautšereid alles: {count}")
 }
 
 pub fn reset_amount(amount: &str) -> String {

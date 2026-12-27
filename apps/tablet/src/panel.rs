@@ -66,6 +66,9 @@ pub struct Panel {
     pub(crate) keys: Vec<KeyAction>,
     /// Where the number pad was drawn last frame, if it is up.
     pub pad_rect: Option<Rect>,
+    /// Where the form was drawn last frame: a toast goes there, clear of the
+    /// amount and Save.
+    pub(crate) form_rect: Rect,
     /// Not drawn yet: the body starts at its top, wherever the last panel was left.
     fresh: bool,
 }
@@ -120,6 +123,7 @@ impl Panel {
             pad: KeyboardState::default(),
             keys: Vec::new(),
             pad_rect: None,
+            form_rect: Rect::NOTHING,
             fresh: true,
         }
     }
@@ -375,7 +379,7 @@ fn number_field(
                 at,
                 Align2::LEFT_CENTER,
                 text,
-                semibold(font),
+                theme::mono(font),
                 color::INK_900,
             )
             .right()
@@ -478,6 +482,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     } else {
         rest.split_top_bottom_at_y((rest.bottom() - pinned).max(rest.top()))
     };
+    panel.form_rect = top;
     painter.rect_filled(side, 0, color::SURFACE_ALT);
     if env.landscape {
         painter.vline(side.left() + 0.5, side.y_range(), theme::divider());
@@ -571,42 +576,56 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         }
         wrapped(ui, name, name_width);
 
-        let mut facts = Vec::new();
+        // `(text, is a number)`: numbers are set in the monospaced font.
+        let mut facts: Vec<(String, bool)> = Vec::new();
+        let mut fact = |label: &str, number: &str| {
+            if !facts.is_empty() {
+                facts.push((" · ".to_owned(), false));
+            }
+            facts.push((label.to_owned(), false));
+            facts.push((number.to_owned(), true));
+        };
         if !draft.competitor_id().trim().is_empty() {
-            facts.push(format!("EOL {}", draft.competitor_id().trim()));
+            fact("EOL ", draft.competitor_id().trim());
         }
         if !view.is_new {
-            facts.extend(view.gender.map(|gender| match gender {
-                Gender::Male => strings::GENDER_SHORT_M.to_owned(),
-                Gender::Female => strings::GENDER_SHORT_F.to_owned(),
-            }));
-            facts.extend(view.birth.map(birth_text));
+            match view.gender {
+                Some(Gender::Male) => fact(strings::GENDER_SHORT_M, ""),
+                Some(Gender::Female) => fact(strings::GENDER_SHORT_F, ""),
+                None => {}
+            }
+            if let Some(birth) = view.birth {
+                fact("", &birth_text(birth));
+            }
         }
-        let club = view
-            .competitor
-            .as_ref()
-            .map_or("", |row| row.competitor.club.as_str());
-        if !club.is_empty() {
-            facts.push(club.to_owned());
+        if let Some(row) = &view.competitor {
+            if !row.competitor.club.is_empty() {
+                fact(&row.competitor.club, "");
+            }
+            for card in &row.competitor.si_cards {
+                fact(&format!("{} ", strings::SI_READER), card);
+            }
         }
         if !facts.is_empty() {
-            let facts = LayoutJob::simple(
-                facts.join(" · "),
-                regular(small),
-                color::INK_700,
-                name_width,
-            );
-            wrapped(ui, facts, name_width);
+            let mut job = LayoutJob::default();
+            for (text, number) in &facts {
+                let font = if *number {
+                    theme::mono(small)
+                } else {
+                    regular(small)
+                };
+                job.append(text, 0.0, TextFormat::simple(font, color::INK_700));
+            }
+            wrapped(ui, job, name_width);
+        }
+
+        if view.waterproof_map {
+            waterproof_block(ui, s);
         }
 
         // Rows as tall as a badge, not as a button: the link brings its own tap target.
         let button_height = std::mem::take(&mut ui.spacing_mut().interact_size.y);
         ui.horizontal_wrapped(|ui| {
-            if let Some(row) = &view.competitor {
-                for card in &row.competitor.si_cards {
-                    widgets::badge(ui, s, None, None, &format!("{} {card}", strings::SI_READER));
-                }
-            }
             for group in view
                 .candidates
                 .iter()
@@ -619,9 +638,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                     None,
                     &group.name,
                 );
-            }
-            if view.waterproof_map {
-                widgets::badge(ui, s, None, Some(Icon::Drop), strings::WATERPROOF_MAP);
             }
             if let Some(registration) = view.existing {
                 widgets::badge(
@@ -639,6 +655,9 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         ui.spacing_mut().interact_size.y = button_height;
 
         scrolling(ui, "body", to_top, |ui| {
+            let body_top = ui.cursor().top();
+            let viewport = ui.clip_rect().height();
+            let mut grid_height = 0.0;
             ui.add_space(PAD);
 
             if view.is_new {
@@ -863,9 +882,16 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
             } else {
                 (ui.available_width() - 3.0 * GAP) / 4.0
             };
-            if widgets::course_grid(ui, s, min_cell, &options, &mut selected)
-                && let Some(at) = selected
-            {
+            // The grid gets what the rest of the form left of the screen last
+            // frame, so that with many courses the buttons shrink before anything scrolls.
+            let budget_id = ui.scope_id().with("course-budget");
+            let rest: Option<f32> = ui.data(|data| data.get_temp(budget_id));
+            // (`rest` counts the spacing under the grid.)
+            let budget = rest.map_or(0.5 * viewport, |rest| viewport - rest) - GAP;
+            let grid_top = ui.cursor().top();
+            let changed = widgets::course_grid(ui, s, min_cell, budget, &options, &mut selected);
+            grid_height += ui.cursor().top() - grid_top;
+            if changed && let Some(at) = selected {
                 let course = view
                     .courses
                     .get(at)
@@ -919,6 +945,11 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                 }
             }
             ui.add_space(PAD);
+            let now = ui.cursor().top() - body_top - grid_height;
+            if rest.is_none_or(|rest| (rest - now).abs() > 0.5) {
+                ui.data_mut(|data| data.insert_temp(budget_id, now));
+                ui.ctx().request_repaint();
+            }
         });
     });
 
@@ -1100,7 +1131,8 @@ fn scrolling(ui: &mut Ui, salt: &str, to_top: bool, add_contents: impl FnOnce(&m
     }
 }
 
-/// How it is paid: the method and, with "Muu", who pays.
+/// How it is paid: the method, and the payment group that pays. Every group
+/// is offered for everyone: a membership may be newer than what the portal sent.
 fn payment(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut Vec<Edit>) {
     widgets::section_label(ui, strings::PAYMENT_METHOD, None);
     let labels: Vec<&str> = PaymentMethod::ALL
@@ -1115,71 +1147,69 @@ fn payment(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut
     {
         edits.push(Edit::Method(PaymentMethod::ALL[at]));
     }
-    if view.method == PaymentMethod::Other {
-        payer_line(ui, s, view, model, edits);
+
+    let groups: Vec<&or_core::PaymentGroup> = model
+        .payment_groups()
+        .filter(|group| !group.auto_from_registrations)
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
+    ui.add_space(SECTION_GAP - 2.0 * GAP);
+    widgets::section_label(ui, strings::PAYMENT_GROUP, None);
+    let payer = view.payer.map(|group| group.id.as_str());
+    ui.horizontal_wrapped(|ui| {
+        if widgets::chip(ui, s, None, strings::NO_PAYMENT_GROUP, payer.is_none()).clicked()
+            && payer.is_some()
+        {
+            // A group pays only with "Muu": without one it is cash again.
+            edits.push(Edit::Method(PaymentMethod::Cash));
+            edits.push(Edit::Payer(None));
+        }
+        for group in groups {
+            let swatch = Some(group.color.map_or(color::LINE_STRONG, color32));
+            let selected = payer == Some(group.id.as_str());
+            if widgets::chip(ui, s, swatch, &group.name, selected).clicked() && !selected {
+                edits.push(Edit::Payer(Some(group.id.clone())));
+            }
+        }
+    });
+    // Picked by hand: said, because saving makes it a membership.
+    if view.payer.is_some_and(|payer| {
+        !payer.uses_vouchers && view.pickable.iter().any(|group| group.id == payer.id)
+    }) {
+        caption(ui, strings::ADD_TO_GROUP_HINT, color::INK_700);
     }
 }
 
-/// With "Muu": who pays. The covering groups (the cheapest is preselected), or,
-/// for someone no group covers, any group picked by hand.
-fn payer_line(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut Vec<Edit>) {
-    let payer = view.payer.map(|group| group.id.as_str());
-    let swatch =
-        |group: &or_core::PaymentGroup| Some(group.color.map_or(color::LINE_STRONG, color32));
-    let note = |ui: &mut Ui, text: &str| {
-        ui.label(
-            egui::RichText::new(text)
-                .font(regular(theme::secondary_size(s)))
-                .color(color::INK_700),
-        );
-    };
-    if !view.candidates.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(strings::paying_group(""))
-                    .font(regular(theme::content_size(s))),
-            );
-            for group in view
-                .candidates
-                .iter()
-                .filter_map(|candidate| model.payment_group(&candidate.group_id))
-            {
-                if view.candidates.len() == 1 {
-                    widgets::badge(ui, s, swatch(group), None, &group.name);
-                } else if widgets::chip(
-                    ui,
-                    s,
-                    swatch(group),
-                    &group.name,
-                    payer == Some(group.id.as_str()),
-                )
-                .clicked()
-                {
-                    edits.push(Edit::Payer(Some(group.id.clone())));
-                }
-            }
-            if let Some(left) = view.vouchers_left {
-                note(ui, &strings::vouchers_left(left));
-            }
-        });
-    } else if !view.pickable.is_empty() {
-        ui.add_space(GAP);
-        widgets::section_label(ui, strings::PAYMENT_GROUP, None);
-        ui.horizontal_wrapped(|ui| {
-            for group in &view.pickable {
-                let selected = payer == Some(group.id.as_str());
-                if widgets::chip(ui, s, swatch(group), &group.name, selected).clicked() {
-                    edits.push(Edit::Payer((!selected).then(|| group.id.clone())));
-                }
-            }
-        });
-        match view.payer {
-            // Recorded as paid by the group without a voucher; an admin settles it.
-            Some(group) if group.uses_vouchers => note(ui, strings::NO_VOUCHER),
-            Some(_) => note(ui, strings::ADD_TO_GROUP_HINT),
-            None => {}
-        }
-    }
+/// The map preference says "waterproof": a block nobody at the desk can miss.
+fn waterproof_block(ui: &mut Ui, s: f32) {
+    let f = theme::content_size(s);
+    let height = (2.4 * f).max(56.0);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, strings::WATERPROOF_MAP)
+    });
+    let painter = ui.painter();
+    painter.rect_filled(rect, RADIUS, color::WATERPROOF);
+    let label = widgets::fitted(
+        ui,
+        &strings::WATERPROOF_MAP.to_uppercase(),
+        semibold(1.25 * f),
+        Color32::WHITE,
+        rect.width() - 3.0 * PAD - 1.4 * f,
+    );
+    let icon = 1.4 * f;
+    let left = rect.center().x - (icon + GAP + label.size().x) / 2.0;
+    icons::paint(
+        painter,
+        Icon::Drop,
+        pos2(left + icon / 2.0, rect.center().y),
+        icon,
+        Color32::WHITE,
+    );
+    widgets::paint_left(painter, pos2(left + icon + GAP, rect.center().y), label);
 }
 
 /// Size of the amount to pay: the biggest number on the screen.

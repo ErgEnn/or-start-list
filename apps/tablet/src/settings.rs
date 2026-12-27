@@ -279,7 +279,7 @@ impl App {
         }
 
         // A list row as it will look.
-        let (last_name, first_name, club) = strings::SAMPLE_ROW;
+        let (last_name, first_name) = strings::SAMPLE_ROW;
         egui::Frame::new()
             .fill(color::SURFACE)
             .stroke(Stroke::new(1.0, color::LINE))
@@ -288,11 +288,19 @@ impl App {
                     eol: "10234",
                     last_name,
                     first_name,
-                    birth_year: "1987",
-                    club,
                     ..Default::default()
                 };
-                widgets::list_row(ui, self.text_scale(), &sample);
+                let s = self.text_scale();
+                let names = [last_name.to_owned(), first_name.to_owned()];
+                let columns = widgets::list_columns(
+                    ui,
+                    ui.available_width(),
+                    s,
+                    &names[..1],
+                    &names[1..],
+                    &mut std::iter::empty(),
+                );
+                widgets::list_row(ui, s, &columns, &sample);
             });
     }
 

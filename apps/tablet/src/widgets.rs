@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use egui::scroll_area::ScrollSource;
-use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Color32, FontId, Galley, Painter, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -478,13 +478,11 @@ pub fn course_button(
         painter.rect(rect, RADIUS, fill, stroke, StrokeKind::Inside);
 
         let inner = rect.width() - 2.0 * GAP;
-        let name = fitted(
-            ui,
-            course.name,
-            semibold(theme::content_size(s) * 1.4),
-            ink,
-            inner,
-        );
+        // A grid of many courses has lower buttons: the name gives way first.
+        let f = theme::content_size(s);
+        let large = size.y >= theme::course_button_height(s).min(1.2 * (1.4 * f + small_line(s)));
+        let name_size = if large { 1.4 * f } else { f };
+        let name = fitted(ui, course.name, semibold(name_size), ink, inner);
         if let Some(length) = course.length {
             let length = fitted(ui, length, regular(theme::secondary_size(s)), dim, inner);
             let top = rect.center().y - (name.size().y + length.size().y) / 2.0;
@@ -521,40 +519,74 @@ pub fn course_button(
     response
 }
 
+fn small_line(s: f32) -> f32 {
+    theme::secondary_size(s)
+}
+
+/// The lowest a course button gets before the grid scrolls instead.
+pub fn course_button_min_height(s: f32) -> f32 {
+    (1.15 * (theme::content_size(s) + small_line(s)) + 2.0)
+        .max(56.0)
+        .min(theme::course_button_height(s))
+}
+
 /// The course buttons as a grid of equal cells filling the available width,
-/// each at least `min_cell` wide.
+/// each at least `min_cell` wide. An event with many courses would not fit
+/// `max_height` that way: then the grid takes more columns and lower buttons,
+/// down to [`course_button_min_height`], and only past that grows taller.
 /// Returns true when the choice changed.
 pub fn course_grid(
     ui: &mut Ui,
     s: f32,
     min_cell: f32,
+    max_height: f32,
     courses: &[CourseOption<'_>],
     selected: &mut Option<usize>,
 ) -> bool {
     let width = ui.available_width();
-    let name_font = semibold(theme::content_size(s) * 1.4);
-    let widest = courses
-        .iter()
-        .map(|course| {
-            let length = course.length.map_or(0.0, |l| {
-                text(ui, l, regular(theme::secondary_size(s)), color::INK_700)
+    let widest = |name_font: FontId| {
+        courses
+            .iter()
+            .map(|course| {
+                let length = course.length.map_or(0.0, |l| {
+                    text(ui, l, regular(theme::secondary_size(s)), color::INK_700)
+                        .size()
+                        .x
+                });
+                text(ui, course.name, name_font.clone(), color::INK_900)
                     .size()
                     .x
-            });
-            text(ui, course.name, name_font.clone(), color::INK_900)
-                .size()
-                .x
-                .max(length)
-        })
-        .fold(0.0, f32::max);
+                    .max(length)
+            })
+            .fold(0.0, f32::max)
+    };
+    let f = theme::content_size(s);
     let count = courses.len().max(1);
-    let min_cell = (widest + 2.0 * GAP).max(min_cell).max(72.0);
-    let fitting = (((width + GAP) / (min_cell + GAP)).floor() as usize).clamp(1, count);
+    let fitting = |cell: f32| (((width + GAP) / (cell + GAP)).floor() as usize).clamp(1, count);
     // Rows of equal length (4 + 3 rather than 6 + 1): bigger, evenly placed targets.
-    let columns = count.div_ceil(count.div_ceil(fitting));
+    let even = |fitting: usize| count.div_ceil(count.div_ceil(fitting));
+    let height_of = |columns: usize| {
+        let rows = count.div_ceil(columns) as f32;
+        ((max_height - GAP * (rows - 1.0)) / rows).floor()
+    };
+    let (full, least) = (theme::course_button_height(s), course_button_min_height(s));
+    let roomy = even(fitting(
+        (widest(semibold(1.4 * f)) + 2.0 * GAP)
+            .max(min_cell)
+            .max(72.0),
+    ));
+    let (columns, height) = if height_of(roomy) >= full {
+        (roomy, full)
+    } else {
+        let most = fitting((widest(semibold(f)) + 2.0 * GAP).max(72.0));
+        let columns = (roomy.min(most)..=most)
+            .find(|columns| height_of(*columns) >= least)
+            .unwrap_or(most);
+        (even(columns), height_of(columns).clamp(least, full))
+    };
     let cell = vec2(
         (width - GAP * (columns as f32 - 1.0)) / columns as f32,
-        theme::course_button_height(s),
+        height,
     );
 
     let mut changed = false;
@@ -796,15 +828,6 @@ pub fn si_chip(ui: &mut Ui, height: f32, state: SiState<'_>) -> Response {
 // ---------------------------------------------------------------------------
 // List
 
-/// How many leading characters of each field the search matched (0 = none).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Marks {
-    pub eol: usize,
-    pub last_name: usize,
-    pub first_name: usize,
-    pub si: usize,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum RowState {
     #[default]
@@ -818,93 +841,119 @@ pub struct RowData<'a> {
     pub eol: &'a str,
     pub last_name: &'a str,
     pub first_name: &'a str,
-    pub birth_year: &'a str,
-    pub club: &'a str,
-    /// SI card number, shown in place of the club when it is what matched.
-    pub si: &'a str,
-    /// The payment group, as a tag: its name and its colour as a dot.
-    pub group: Option<(&'a str, Option<Color32>)>,
+    /// The colour of the payment group: a bar at the row's left edge.
+    pub group: Option<Color32>,
     /// Course name when already registered at this event.
     pub registered: Option<&'a str>,
-    pub marks: Marks,
     pub state: RowState,
 }
 
-fn append_marked(job: &mut LayoutJob, label: &str, marked: usize, font: FontId, ink: Color32) {
-    let split = label
-        .char_indices()
-        .nth(marked)
-        .map_or(label.len(), |(i, _)| i);
-    let plain = TextFormat::simple(font, ink);
-    if split > 0 {
-        let marker = TextFormat {
-            color: color::INK_900,
-            background: color::MARKER,
-            background_corner_radius: RADIUS_BADGE,
-            expand_bg: 2.0,
-            ..plain.clone()
-        };
-        job.append(&label[..split], 0.0, marker);
-    }
-    job.append(&label[split..], 0.0, plain);
+/// Width of the payment-group bar at a row's left edge.
+const GROUP_BAR: f32 = 6.0;
+
+/// The table's columns: EOL code, last name, first name and, at the right
+/// edge, the registered mark. The same for every row of a list: they come
+/// from the longest names there are, not from the rows on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListColumns {
+    /// Right edge of the EOL codes, from the row's left edge.
+    pub eol_right: f32,
+    pub last: f32,
+    pub last_width: f32,
+    pub first: f32,
+    pub first_width: f32,
+    /// Width kept for the registered mark at the right edge.
+    pub status: f32,
+    /// Every row is this high: enough for the longest name, wrapped if it must be.
+    pub row_height: f32,
 }
 
-/// The table's columns as offsets from the row's left edge: last name, first
-/// name, birth year, EOL code, club (with the group tag at its right end) and
-/// the registered mark. The names are never the ones to give way: the club only
-/// gets what is left, then the birth year goes, then the EOL code.
-struct Columns {
-    last: f32,
-    first: f32,
-    /// Where the names must end.
-    names_end: f32,
-    /// Right edges: the numbers line up there.
-    year: Option<f32>,
-    eol: Option<f32>,
-    club: f32,
-    /// Left edge of the registered mark's column, from the row's right edge.
-    status: f32,
+fn name_job(label: &str, font: FontId, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::simple(label.to_owned(), font, color::INK_900, width);
+    // Wrapped lines sit a little closer than paragraphs do.
+    job.wrap.max_width = width;
+    job
 }
 
-fn columns(ui: &Ui, width: f32, s: f32) -> Columns {
+fn registered_label(ui: &Ui, s: f32, course: &str) -> Arc<Galley> {
+    text(
+        ui,
+        course,
+        semibold(theme::secondary_size(s)),
+        Color32::WHITE,
+    )
+}
+
+/// Columns for a list `width` wide at text scale `s`. `last_names` and
+/// `first_names` are the longest in the directory, `courses` every label the
+/// registered mark can show. Names that cannot fit side by side share the
+/// width in proportion and wrap; nothing is cut.
+pub fn list_columns(
+    ui: &Ui,
+    width: f32,
+    s: f32,
+    last_names: &[String],
+    first_names: &[String],
+    courses: &mut dyn Iterator<Item = &str>,
+) -> ListColumns {
     let f = theme::content_size(s);
     let small = theme::secondary_size(s);
-    let digits = |sample: &str| text(ui, sample, regular(small), color::INK_700).size().x;
-    let gap = 0.8 * f;
-    let first = PAD + 8.0 * f;
-    let names = first + 6.5 * f;
-    let (year, eol) = (digits("0000") + gap, digits("0000000") + gap);
-    let status = 3.4 * small + 12.0;
-    let room = |used: f32| width - used - status >= 6.0 * small;
-    let show_eol = room(names + eol);
-    let show_year = show_eol && room(names + eol + year);
-    let mut x = names;
-    let mut numbers = |shown: bool, width: f32| {
-        shown.then(|| {
-            x += width;
-            x - gap
-        })
+    let gap = 0.9 * f;
+    let widest = |names: &[String], font: FontId, least: f32| {
+        names
+            .iter()
+            .map(|name| text(ui, name, font.clone(), color::INK_900).size().x.ceil() + 1.0)
+            .fold(least, f32::max)
     };
-    let year = numbers(show_year, year);
-    let eol = numbers(show_eol, eol);
-    Columns {
-        last: PAD,
-        first,
-        names_end: if show_eol {
-            names - gap
-        } else {
-            width - status
-        },
-        year,
-        eol,
-        club: x,
+    let eol_right = PAD
+        + text(ui, "0000000", theme::mono(small), color::INK_700)
+            .size()
+            .x;
+    let last = eol_right + gap;
+    let pill = courses
+        .map(|course| registered_label(ui, s, course).size().x)
+        .fold(0.0, f32::max);
+    let status = (12.0 + 8.0 + small + 4.0 + pill + 10.0 + 12.0).min(0.3 * width);
+
+    let mut last_width = widest(last_names, semibold(f), 5.0 * f);
+    let mut first_width = widest(first_names, regular(f), 4.0 * f);
+    let room = (width - last - gap - status).max(2.0 * f);
+    let mut lines = 1;
+    if last_width + first_width > room {
+        let share = room / (last_width + first_width);
+        (last_width, first_width) = ((last_width * share).floor(), (first_width * share).floor());
+        let rows = |names: &[String], font: FontId, width: f32| {
+            names
+                .iter()
+                .map(|name| {
+                    ui.painter()
+                        .layout_job(name_job(name, font.clone(), width))
+                        .rows
+                        .len()
+                })
+                .max()
+                .unwrap_or(1)
+        };
+        lines = rows(last_names, semibold(f), last_width).max(rows(
+            first_names,
+            regular(f),
+            first_width,
+        ));
+    }
+    let line_height = ui.fonts_mut(|fonts| fonts.row_height(&regular(f)));
+    ListColumns {
+        eol_right,
+        last,
+        last_width,
+        first: last + last_width + gap,
+        first_width,
         status,
+        row_height: layout::row_height(s) + (lines as f32 - 1.0) * line_height,
     }
 }
 
 /// The column titles above the list rows.
-pub fn list_header(ui: &mut Ui, rect: Rect, s: f32) {
-    let columns = columns(ui, rect.width(), s);
+pub fn list_header(ui: &mut Ui, rect: Rect, columns: &ListColumns) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, color::SURFACE_ALT);
     painter.hline(rect.x_range(), rect.top() + 0.5, theme::divider());
@@ -914,29 +963,21 @@ pub fn list_header(ui: &mut Ui, rect: Rect, s: f32) {
     let left = |x: f32, label: &str| {
         paint_left(&painter, pos2(rect.left() + x, y), title(label));
     };
-    left(columns.last, strings::LAST_NAME);
-    left(columns.first, strings::FIRST_NAME);
-    if rect.width() - columns.status - columns.club >= 3.0 * theme::secondary_size(s) {
-        left(columns.club, strings::CLUB);
-    }
     let right = |x: f32, label: &str| {
         let galley = title(label);
         paint_left(&painter, pos2(x - galley.size().x, y), galley);
     };
-    if let Some(x) = columns.year {
-        right(rect.left() + x, strings::BORN_SHORT);
-    }
-    if let Some(x) = columns.eol {
-        right(rect.left() + x, strings::EOL_SHORT);
-    }
+    right(rect.left() + columns.eol_right, strings::EOL_SHORT);
+    left(columns.last, strings::LAST_NAME);
+    left(columns.first, strings::FIRST_NAME);
     right(rect.right() - 12.0, strings::COURSE);
 }
 
-/// One competitor row, as wide as the ui and [`layout::row_height`] high.
+/// One competitor row, as wide as the ui and `columns.row_height` high.
 /// Use inside `ScrollArea::show_rows` with zero item spacing.
-pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
+pub fn list_row(ui: &mut Ui, s: f32, columns: &ListColumns, row: &RowData<'_>) -> Response {
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), layout::row_height(s)),
+        vec2(ui.available_width(), columns.row_height),
         Sense::click(),
     );
     response.widget_info(|| {
@@ -949,11 +990,9 @@ pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let columns = columns(ui, rect.width(), s);
     let painter = ui.painter_at(rect);
     let f = theme::content_size(s);
     let small = theme::secondary_size(s);
-    let (ink, dim) = (color::INK_900, color::INK_700);
     let y = rect.center().y;
     let left = rect.left();
 
@@ -962,12 +1001,33 @@ pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
         painter.rect_filled(rect, 0, fill);
     }
     painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::divider());
+    if let Some(group) = row.group {
+        let bar = Rect::from_min_max(rect.min, pos2(left + GROUP_BAR, rect.bottom() - 1.0));
+        painter.rect_filled(bar, 0, group);
+    }
 
-    // From the right: the registered mark in its column, then the group's tag.
-    let mut right = rect.right() - columns.status;
+    let eol = text(ui, row.eol, theme::mono(small), color::INK_700);
+    paint_left(
+        &painter,
+        pos2(left + columns.eol_right - eol.size().x, y),
+        eol,
+    );
+    for (label, font, x, width) in [
+        (row.last_name, semibold(f), columns.last, columns.last_width),
+        (
+            row.first_name,
+            regular(f),
+            columns.first,
+            columns.first_width,
+        ),
+    ] {
+        let galley = ui.painter().layout_job(name_job(label, font, width));
+        paint_left(&painter, pos2(left + x, y), galley);
+    }
+
     if let Some(course) = row.registered {
-        let label = text(ui, course, semibold(small), Color32::WHITE);
-        let width = 8.0 + small + 4.0 + label.size().x + 10.0;
+        let label = registered_label(ui, s, course);
+        let width = (8.0 + small + 4.0 + label.size().x + 10.0).min(columns.status - 12.0);
         let pill = Rect::from_min_max(
             pos2(rect.right() - 12.0 - width, y - small * 0.5 - 6.0),
             pos2(rect.right() - 12.0, y + small * 0.5 + 6.0),
@@ -980,95 +1040,11 @@ pub fn list_row(ui: &mut Ui, s: f32, row: &RowData<'_>) -> Response {
             small,
             Color32::WHITE,
         );
-        paint_left(&painter, pos2(pill.left() + 8.0 + small + 4.0, y), label);
-        right = right.min(pill.left() - 12.0);
-    }
-    let club_left = left + columns.club;
-    if let Some((name, swatch)) = row.group {
-        let size = (0.9 * small).max(theme::LABEL_FONT);
-        let lead = if swatch.is_some() {
-            size * 0.6 + 6.0
-        } else {
-            0.0
-        };
-        let label = elided(
-            ui,
-            name,
-            regular(size),
-            dim,
-            right - club_left - 16.0 - lead,
+        painter.with_clip_rect(pill.shrink2(vec2(8.0, 0.0))).galley(
+            pos2(pill.left() + 8.0 + small + 4.0, y - label.size().y / 2.0),
+            label,
+            Color32::WHITE,
         );
-        let tag = Rect::from_min_max(
-            pos2(right - 16.0 - lead - label.size().x, y - size * 0.5 - 6.0),
-            pos2(right, y + size * 0.5 + 6.0),
-        );
-        if tag.left() >= club_left {
-            painter.rect(
-                tag,
-                RADIUS_BADGE,
-                color::SURFACE,
-                theme::outline(),
-                StrokeKind::Inside,
-            );
-            if let Some(swatch) = swatch {
-                painter.circle_filled(pos2(tag.left() + 8.0 + size * 0.3, y), size * 0.3, swatch);
-            }
-            paint_left(&painter, pos2(tag.left() + 8.0 + lead, y), label);
-            right = tag.left() - 12.0;
-        }
-    }
-
-    // A last name wider than its column pushes the first name along.
-    let names_end = (left + columns.names_end).min(right);
-    let name = |label: &str, marked: usize, font: FontId, x: f32| {
-        let mut job = LayoutJob::default();
-        append_marked(&mut job, label, marked, font, ink);
-        job.wrap = TextWrapping::truncate_at_width((names_end - x).max(0.0));
-        job.wrap.max_rows = 1;
-        let galley = ui.painter().layout_job(job);
-        let end = x + galley.size().x;
-        paint_left(&painter, pos2(x, y), galley);
-        end
-    };
-    let last_end = name(
-        row.last_name,
-        row.marks.last_name,
-        semibold(f),
-        left + columns.last,
-    );
-    let first = (left + columns.first).max(last_end + 0.35 * f);
-    let mut names_right = last_end;
-    if first < names_end {
-        names_right = name(row.first_name, row.marks.first_name, regular(f), first);
-    }
-    // With no number columns between them, a long name takes the club's room too.
-    let club_left = club_left.max(names_right + 0.5 * f);
-
-    let number = |label: &str, marked: usize, x: f32| {
-        let mut job = LayoutJob::default();
-        append_marked(&mut job, label, marked, regular(small), dim);
-        let galley = ui.painter().layout_job(job);
-        paint_left(&painter, pos2(left + x - galley.size().x, y), galley);
-    };
-    if let Some(x) = columns.year {
-        number(row.birth_year, 0, x);
-    }
-    if let Some(x) = columns.eol {
-        number(row.eol, row.marks.eol, x);
-    }
-
-    let mut club = LayoutJob::default();
-    if row.si.is_empty() {
-        club.append(row.club, 0.0, TextFormat::simple(regular(small), dim));
-    } else {
-        let label = format!("{} ", strings::SI_READER);
-        club.append(&label, 0.0, TextFormat::simple(regular(small), dim));
-        append_marked(&mut club, row.si, row.marks.si, regular(small), dim);
-    }
-    if right - club_left >= 3.0 * small {
-        club.wrap = TextWrapping::truncate_at_width(right - club_left);
-        club.wrap.max_rows = 1;
-        paint_left(&painter, pos2(club_left, y), ui.painter().layout_job(club));
     }
 
     if response.is_pointer_button_down_on() {
@@ -1097,13 +1073,15 @@ pub fn recents_line(ui: &Ui, rect: Rect, s: f32, entry: (&str, &str, &str, i64),
     }
     let (time, name, course, cents) = entry;
     let y = rect.center().y;
-    let time_width = text(ui, "00:00", regular(size), color::INK_500).size().x;
+    let time_width = text(ui, "00:00", theme::mono(size), color::INK_500)
+        .size()
+        .x;
     paint_left(
         painter,
         pos2(rect.left() + PAD, y),
-        text(ui, time, regular(size), color::INK_500),
+        text(ui, time, theme::mono(size), color::INK_500),
     );
-    let amount = text(ui, &strings::eur(cents), regular(size), color::INK_900);
+    let amount = text(ui, &strings::eur(cents), theme::mono(size), color::INK_900);
     let amount_left = rect.right() - PAD - amount.size().x;
     paint_left(painter, pos2(amount_left, y), amount);
     let course = text(ui, course, semibold(size), color::INK_900);
@@ -1129,7 +1107,7 @@ pub fn subtotal_line(ui: &Ui, rect: Rect, s: f32, count: usize, cents: i64) {
         pos2(rect.right() - PAD, y),
         egui::Align2::RIGHT_CENTER,
         strings::eur(cents),
-        semibold(size),
+        theme::mono(size),
         color::INK_700,
     );
     let label = painter.text(
