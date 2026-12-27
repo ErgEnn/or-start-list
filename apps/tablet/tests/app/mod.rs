@@ -163,7 +163,7 @@ fn core_rows(events: &[(&str, &str, &str)]) -> Vec<Change> {
             name: (*name).into(),
             date: date.parse().unwrap(),
         }));
-        for (at, length) in [2100, 3400, 4800, 6200, 8900].into_iter().enumerate() {
+        for (at, length) in [2100, 3400, 4800, 6200, 7500, 8900].into_iter().enumerate() {
             rows.push(Row::Course(Course {
                 id: format!("{id}-c{}", at + 1),
                 event_id: (*id).into(),
@@ -593,7 +593,7 @@ impl Desk {
         };
         self.store.apply_page(Page {
             lane: Lane::Core,
-            changes: (6..=count).map(course).collect(),
+            changes: (7..=count).map(course).collect(),
             next_cursor: 2,
             epoch: "epoch-1".into(),
             lane_done: true,

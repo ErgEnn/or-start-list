@@ -885,11 +885,9 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
             });
             let mut selected = chosen;
             // Portrait has the height for rows of fewer, bigger buttons.
-            let min_cell = if env.landscape {
-                0.0
-            } else {
-                (ui.available_width() - 3.0 * GAP) / 4.0
-            };
+            // Four across while they fit: the usual six courses and "?" are 4 + 3
+            // large buttons. More courses than fit that way take more columns.
+            let min_cell = (ui.available_width() - 3.0 * GAP) / 4.0;
             // The grid gets what the rest of the form left of the screen last
             // frame, so that with many courses the buttons shrink before anything scrolls.
             let budget_id = ui.scope_id().with("course-budget");
