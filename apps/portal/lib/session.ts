@@ -1,14 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
 
-export async function requireAdminSession() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  return null;
-}
-
 /**
  * Wraps a handler under app/api/admin: answers 401 without an admin session, otherwise calls the
  * handler with the route params already awaited and the admin's id.

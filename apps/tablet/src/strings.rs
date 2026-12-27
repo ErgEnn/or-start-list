@@ -16,16 +16,13 @@ pub const EOL_SHORT: &str = "EOL";
 pub const KB_SPACE: &str = "Tühik";
 pub const KB_CLEAR: &str = "Tühjenda";
 pub const KB_HIDE: &str = "Peida";
-pub const KB_BACKSPACE: &str = "Kustuta";
 pub const SEE_ALL: &str = "Vaata kõiki";
 /// Nothing found in the selected group: search everyone instead.
 pub const SEARCH_EVERYONE: &str = "Otsi kõigi hulgast";
 /// On the registration screen: there are more fields below.
 pub const MORE_BELOW: &str = "Veel välju allpool";
 pub const RECENTS_EMPTY: &str = "Registreerimisi veel pole.";
-pub const COMPETITOR_DATA: &str = "Võistleja andmed";
 pub const EOL_CODE: &str = "EOL kood";
-pub const SI_CODE: &str = "SI kood";
 pub const GENDER: &str = "Sugu";
 pub const MALE: &str = "Mees";
 pub const FEMALE: &str = "Naine";
@@ -43,7 +40,6 @@ pub const CORRECTION_NOTE: &str = "Parandus saadetakse portaali.";
 pub const WATERPROOF_MAP: &str = "Veekindel kaart";
 pub const COURSE: &str = "Rada";
 pub const COURSE_REQUIRED: &str = "Rada on kohustuslik";
-pub const PREFERRED_COURSE: &str = "eelistus";
 pub const NO_COURSES: &str = "Sellel võistlusel pole radu. Lisa rajad portaalis.";
 pub const COMPETITION_GROUP: &str = "Võistlusgrupp";
 pub const COMPETITION_GROUP_REQUIRED: &str = "Võistlusgrupp on kohustuslik";
@@ -60,7 +56,6 @@ pub const NO_PAYMENT_GROUP: &str = "Grupita";
 pub const ADD_TO_GROUP_HINT: &str = "Võistleja lisatakse sellesse gruppi.";
 pub const FULL_PRICE: &str = "Täishind";
 pub const TO_PAY: &str = "Tasuda";
-pub const CUSTOM_AMOUNT: &str = "Muu summa";
 pub const SAVE: &str = "Salvesta";
 pub const CANCEL: &str = "Loobu";
 pub const CLOSE: &str = "Sulge";
@@ -92,10 +87,8 @@ pub const INFO_PAGES: &str = "Infolehed";
 pub const SYNC_TITLE: &str = "Sünkroonimine";
 pub const SYNC_RUNNING: &str = "Sünkroonib…";
 pub const SYNC_OFFLINE: &str = "Võrguta";
-pub const SYNC_ERROR: &str = "Sünkroonimise viga";
 pub const NEVER: &str = "Mitte kunagi";
 pub const SYNC_SAFE_NOTE: &str = "Kõik registreerimised on tahvlis salvestatud. Need saadetakse portaali kohe, kui võrk taastub.";
-pub const ERROR_DETAILS: &str = "Vea üksikasjad";
 pub const FORCE_SYNC: &str = "Sünkrooni kohe";
 pub const REFRESH_ALL: &str = "Laadi kõik uuesti";
 pub const REFRESH_YES: &str = "Jah, laadi uuesti";
@@ -208,10 +201,6 @@ pub fn registered_at(time: &str) -> String {
     format!("Registreeritud {time}")
 }
 
-pub fn paying_group(group: &str) -> String {
-    format!("Maksab: {group}")
-}
-
 pub fn reset_amount(amount: &str) -> String {
     format!("Taasta {amount}")
 }
@@ -242,10 +231,6 @@ pub fn open_today_event(name: &str) -> String {
 
 pub fn registered_competitors(count: usize) -> String {
     format!("Registreeritud võistlejad ({count})")
-}
-
-pub fn total_amount(amount: &str) -> String {
-    format!("Kokku {amount}")
 }
 
 pub fn pending_count(count: usize) -> String {

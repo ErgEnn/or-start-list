@@ -1,13 +1,11 @@
 //! The tablet app. `app` is the shell (threads, inbox, save flow) and its
 //! screens are in `main_screen`, `panel`, `events`, `setup`, `settings`,
 //! `info` and `registrations`. Underneath is the UI kit: theme, layout maths,
-//! touch widgets and the in-app keyboard; `gallery` shows the kit with fake
-//! data (`--gallery`).
+//! touch widgets and the in-app keyboard.
 
 pub mod app;
 pub mod bench;
 mod events;
-pub mod gallery;
 pub mod icons;
 mod info;
 pub mod keyboard;

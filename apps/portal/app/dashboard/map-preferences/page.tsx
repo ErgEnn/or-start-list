@@ -1,16 +1,16 @@
 "use client";
 
-import { AutoComplete, Button, Card, Input, Space, Switch, Table, message } from "antd";
+import { Button, Card, Input, Space, Switch, Table, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { CheckOutlined, CloseOutlined, DownloadOutlined, EditOutlined, UploadOutlined } from "@ant-design/icons";
 import * as XLSX from "xlsx";
 import Paragraph from "antd/es/typography/Paragraph";
 import Title from "antd/es/typography/Title";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCompetitorSearch } from "@/lib/hooks/use-competitor-search";
+import { CompetitorPicker } from "@/components/competitor-picker";
+import type { CompetitorRow } from "@/lib/hooks/use-competitor-search";
 import { useT } from "@/lib/i18n-client";
 
-type CompetitorRow = ReturnType<typeof useCompetitorSearch>["filteredRows"][number];
 
 type MapPreferenceCompetitor = {
   eolCode: string;
@@ -47,11 +47,6 @@ export default function MapPreferencesPage() {
   useEffect(() => {
     loadMembers();
   }, [loadMembers]);
-
-  const { filteredRows: filteredAvailableCompetitors, searchInput, setSearchInput } =
-    useCompetitorSearch({
-      excludedCompetitorIds: members.map((m) => m.eolCode),
-    });
 
   async function addCompetitor(item: CompetitorRow) {
     const response = await fetch("/api/admin/map-preferences", {
@@ -216,29 +211,6 @@ export default function MapPreferencesPage() {
     },
   ];
 
-  const top5 = filteredAvailableCompetitors.slice(0, 5);
-
-  const autocompleteOptions = searchInput.trim()
-    ? top5.map((row) => ({
-        value: row.competitorId,
-        label: (
-          <Space style={{ width: "100%", justifyContent: "space-between" }}>
-            <span>
-              <strong>{row.firstName} {row.lastName}</strong>
-              {row.club ? ` — ${row.club}` : ""}
-            </span>
-            <span style={{ color: "#8c8c8c" }}>{row.eolNumber}</span>
-          </Space>
-        ),
-        row,
-      }))
-    : [];
-
-  function handleSelect(_: string, option: (typeof autocompleteOptions)[number]) {
-    addCompetitor(option.row);
-    setSearchInput("");
-  }
-
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
       {contextHolder}
@@ -253,13 +225,10 @@ export default function MapPreferencesPage() {
         </Space>
       </Card>
 
-      <AutoComplete
-        value={searchInput}
-        options={autocompleteOptions}
-        onSearch={setSearchInput}
-        onSelect={handleSelect}
+      <CompetitorPicker
+        excludedCompetitorIds={members.map((m) => m.eolCode)}
         placeholder={t("mapPreferences.searchCompetitors")}
-        style={{ width: "100%" }}
+        onPick={addCompetitor}
       />
 
       <Card

@@ -8,12 +8,10 @@ use egui::{
     vec2,
 };
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
-use or_tablet::gallery::{Gallery, Page, sample_info_page};
-use or_tablet::keyboard::{self, KeyAction, KeyLayout, KeyboardState, Query};
-use or_tablet::layout::{self, LayoutInput};
+use or_tablet::keyboard::{self, KeyAction, KeyLayout, KeyboardState};
+use or_tablet::layout;
 use or_tablet::richtext::rich_text;
-use or_tablet::{strings, theme};
+use or_tablet::theme;
 
 mod app;
 
@@ -177,7 +175,7 @@ fn estonian_letters_have_glyphs_in_both_weights() {
 }
 
 // ---------------------------------------------------------------------------
-// Gallery
+// Rendering
 
 /// Held by every test that renders: several wgpu devices drawing at once from
 /// parallel test threads crashed the Vulkan driver now and then.
@@ -187,27 +185,6 @@ fn gpu() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn gallery(size: Vec2, setup: impl FnOnce(&mut Gallery)) -> Harness<'static, Gallery> {
-    let mut state = Gallery::default();
-    setup(&mut state);
-    let mut h = Harness::builder()
-        .with_size(size)
-        .wgpu()
-        .with_context_setup(theme::apply)
-        .build_ui_state(
-            |ui, gallery: &mut Gallery| {
-                // The harness insets its ui by 8 px; the app gets the whole window, as under eframe.
-                let window = ui.ctx().content_rect();
-                let mut full = ui.new_child(egui::UiBuilder::new().max_rect(window));
-                full.set_clip_rect(window);
-                gallery.ui(&mut full);
-            },
-            state,
-        );
-    h.run();
-    h
-}
-
 fn shot<S>(h: &mut Harness<'_, S>, name: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui/shots");
     std::fs::create_dir_all(&dir).expect("create shots dir");
@@ -215,159 +192,6 @@ fn shot<S>(h: &mut Harness<'_, S>, name: &str) {
         .expect("render")
         .save(dir.join(name))
         .expect("save png");
-}
-
-fn searching(gallery: &mut Gallery) {
-    gallery.query = Query {
-        text: "TAM".to_owned(),
-        stale: false,
-    };
-    gallery.keyboard_open = true;
-}
-
-#[test]
-fn shots_main_screen() {
-    let _gpu = gpu();
-    shot(&mut gallery(LANDSCAPE, |_| {}), "main_landscape.png");
-    shot(&mut gallery(PORTRAIT, |_| {}), "main_portrait.png");
-    shot(&mut gallery(LANDSCAPE, searching), "keyboard_landscape.png");
-    shot(&mut gallery(PORTRAIT, searching), "keyboard_portrait.png");
-}
-
-#[test]
-fn shots_text_scales() {
-    let _gpu = gpu();
-    for (scale, name) in [(1.0, "1_0"), (2.0, "2_0")] {
-        shot(
-            &mut gallery(LANDSCAPE, |g| g.text_scale = scale),
-            &format!("scale_{name}_landscape.png"),
-        );
-        let mut h = gallery(PORTRAIT, |g| {
-            g.text_scale = scale;
-            searching(g);
-        });
-        shot(&mut h, &format!("scale_{name}_portrait_keyboard.png"));
-    }
-}
-
-#[test]
-fn shots_registration_panel() {
-    let _gpu = gpu();
-    let open = |g: &mut Gallery| {
-        g.panel = Some(2);
-        g.payment = Some(3);
-    };
-    shot(&mut gallery(LANDSCAPE, open), "panel_landscape.png");
-    shot(&mut gallery(PORTRAIT, open), "panel_portrait.png");
-    // Five payment methods at the largest common text size: they wrap rather than shrink.
-    let large = |g: &mut Gallery| {
-        open(g);
-        g.text_scale = 2.0;
-        g.payment = Some(4);
-    };
-    shot(
-        &mut gallery(PORTRAIT, large),
-        "panel_portrait_scale_2_0.png",
-    );
-    shot(
-        &mut gallery(LANDSCAPE, large),
-        "panel_landscape_scale_2_0.png",
-    );
-    let wrong_date = |g: &mut Gallery| {
-        open(g);
-        searching(g);
-        g.keyboard_open = true;
-        g.wrong_date = true;
-        g.sync = 2;
-        g.toast = Some(strings::toast_saved("Tamm Mari", "3", &strings::eur(500)));
-    };
-    shot(
-        &mut gallery(LANDSCAPE, wrong_date),
-        "wrong_date_landscape.png",
-    );
-}
-
-#[test]
-fn shots_widget_catalogue() {
-    let _gpu = gpu();
-    shot(
-        &mut gallery(vec2(1280.0, 1500.0), |g| g.page = Page::Widgets),
-        "widgets.png",
-    );
-    let large = |g: &mut Gallery| {
-        g.page = Page::Widgets;
-        g.text_scale = 2.0;
-    };
-    shot(
-        &mut gallery(vec2(800.0, 3000.0), large),
-        "widgets_scale_2_0.png",
-    );
-}
-
-#[test]
-fn shots_info_page() {
-    let _gpu = gpu();
-    shot(
-        &mut gallery(PORTRAIT, |g| g.page = Page::Info),
-        "info_portrait.png",
-    );
-    shot(
-        &mut gallery(LANDSCAPE, |g| g.page = Page::Info),
-        "info_landscape.png",
-    );
-}
-
-#[test]
-fn the_list_is_virtualised() {
-    let _gpu = gpu();
-    let h = gallery(LANDSCAPE, |_| {});
-    // 50,000 competitors, a screenful of row widgets.
-    let rows = h.query_all_by_role(egui::Role::Button).count();
-    assert!((11..80).contains(&rows), "{rows} buttons on screen");
-}
-
-#[test]
-fn typing_on_the_mock_searches_and_marks_matches() {
-    let _gpu = gpu();
-    let mut h = gallery(LANDSCAPE, |_| {});
-    h.get_by_label(strings::SEARCH_PLACEHOLDER).click();
-    h.run();
-    assert!(h.state().keyboard_open);
-
-    let regions = layout::regions(&LayoutInput {
-        screen: Rect::from_min_size(Pos2::ZERO, LANDSCAPE),
-        keyboard_open: true,
-        recents_expanded: true,
-        row_height: layout::row_height(h.state().text_scale),
-        banner: 0.0,
-    });
-    let keys = keyboard::key_rects(
-        regions.keyboard.expect("keyboard open"),
-        KeyLayout::SearchWide,
-    );
-    let center = |c: char| {
-        keys.iter()
-            .find(|&&(_, k)| k == KeyAction::Char(c))
-            .expect("key")
-            .0
-            .center()
-    };
-    for (id, c) in "ÕUN".chars().enumerate() {
-        h.event(touch(id as u64, TouchPhase::Start, center(c)));
-        h.event(touch(id as u64, TouchPhase::End, center(c)));
-    }
-    h.run();
-    assert_eq!(h.state().query.text, "ÕUN");
-    h.get_by_label("Õunaaed Aino");
-    assert!(
-        h.query_by_label("Aas Aino").is_none(),
-        "only matches are listed"
-    );
-
-    // Tapping a row opens the panel and puts the keyboard away.
-    h.get_by_label("Õunaaed Aino").click();
-    h.run();
-    assert!(h.state().panel.is_some() && !h.state().keyboard_open);
 }
 
 #[test]
@@ -496,4 +320,59 @@ fn find_info_page(value: &serde_json::Value) -> Option<&serde_json::Value> {
         serde_json::Value::Array(items) => items.iter().find_map(find_info_page),
         _ => None,
     }
+}
+
+/// A document in the shape the portal's Tiptap editor saves.
+fn sample_info_page() -> serde_json::Value {
+    use serde_json::{Value, json};
+    let text = |t: &str| json!({ "type": "text", "text": t });
+    let marked = |t: &str, marks: Value| json!({ "type": "text", "text": t, "marks": marks });
+    let paragraph = |content: Value| json!({ "type": "paragraph", "attrs": { "textAlign": null }, "content": content });
+    let item = |content: Value| json!({ "type": "listItem", "content": [paragraph(content)] });
+    json!({
+        "type": "doc",
+        "content": [
+            { "type": "heading", "attrs": { "level": 1, "textAlign": null }, "content": [text("Neljapäevak 12 · Vooremäe")] },
+            paragraph(json!([
+                text("Start on avatud "),
+                marked("16.00–18.30", json!([{ "type": "bold" }])),
+                text(". Finiš suletakse kell "),
+                marked("19.30", json!([{ "type": "bold" }])),
+                text(". Täpsem juhend on "),
+                marked("korraldaja kodulehel", json!([{ "type": "link", "attrs": { "href": "https://example.org/juhend" } }])),
+                text("."),
+            ])),
+            { "type": "heading", "attrs": { "level": 2, "textAlign": null }, "content": [text("Hinnad")] },
+            { "type": "bulletList", "content": [
+                item(json!([text("Täiskasvanu "), marked("8 €", json!([{ "type": "bold" }]))])),
+                item(json!([text("Õpilane, üliõpilane, pensionär "), marked("5 €", json!([{ "type": "bold" }]))])),
+                item(json!([text("SI-pulga rent "), marked("1 €", json!([{ "type": "bold" }])), text(" – "), marked("kaotamisel 40 €", json!([{ "type": "highlight", "attrs": { "color": "var(--tt-color-highlight-yellow)" } }]))])),
+            ] },
+            { "type": "heading", "attrs": { "level": 2, "textAlign": null }, "content": [text("Registreerimise järjekord")] },
+            { "type": "orderedList", "attrs": { "start": 1 }, "content": [
+                item(json!([text("Küsi nime või EOL koodi ja leia võistleja nimekirjast.")])),
+                item(json!([text("Vali rada. "), marked("Eelistatud rada", json!([{ "type": "italic" }])), text(" on tähisega märgitud.")])),
+                item(json!([text("Ütle summa valjusti ja vajuta "), marked("Salvesta", json!([{ "type": "bold" }])), text(".")])),
+            ] },
+            { "type": "blockquote", "content": [paragraph(json!([
+                text("Stebby kaudu tasunud võistlejale vali makseviisiks "),
+                marked("Stebby", json!([{ "type": "bold" }])),
+                text(": tasuda jääb 0 €."),
+            ]))] },
+            { "type": "heading", "attrs": { "level": 3, "textAlign": null }, "content": [text("Muudatused")] },
+            paragraph(json!([
+                marked("Rada 6 jääb ära", json!([{ "type": "strike" }])),
+                { "type": "hardBreak" },
+                marked("Rada 5 on pikendatud 8,9 kilomeetrini", json!([{ "type": "underline" }])),
+                text(" ja selle start on "),
+                marked("eraldi stardikoridoris", json!([{ "type": "highlight", "attrs": { "color": "var(--tt-color-highlight-green)" } }])),
+                text("."),
+            ])),
+            { "type": "horizontalRule" },
+            { "type": "heading", "attrs": { "level": 4, "textAlign": "center" }, "content": [text("Korraldaja")] },
+            { "type": "paragraph", "attrs": { "textAlign": "center" }, "content": [text("OK Võru · Õie Šmidt-Žukov · 5555 1234")] },
+            { "type": "paragraph", "attrs": { "textAlign": "right" }, "content": [marked("Uuendatud 19.12.2026 kell 14.05", json!([{ "type": "italic" }]))] },
+            { "type": "callout", "content": [text("Tundmatu plokk näitab oma teksti.")] },
+        ]
+    })
 }

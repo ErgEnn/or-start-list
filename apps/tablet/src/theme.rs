@@ -100,10 +100,6 @@ pub fn secondary_size(s: f32) -> f32 {
     (0.8 * content_size(s)).max(14.0)
 }
 
-pub fn title_size(s: f32) -> f32 {
-    1.25 * content_size(s)
-}
-
 /// Default height of a control whose text follows the text scale.
 pub fn control_height(s: f32) -> f32 {
     (2.2 * content_size(s)).max(56.0)

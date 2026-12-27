@@ -19,13 +19,12 @@ use or_si::SiEvent;
 use or_store::{KeyboardMode, Lane, Page, Setting, StoreEvent, StoreHandle, SyncReader};
 use or_sync::{Blocker, Download, Link, Paired, SyncEvent, SyncStatus};
 use or_tablet::app::{App, Msg, Phase, Screen};
-use or_tablet::gallery::sample_info_page;
 use or_tablet::keyboard::{self, KeyAction, KeyLayout};
 use or_tablet::layout::{self, LayoutInput};
 use or_tablet::setup::Step;
 use or_tablet::{strings, theme};
 
-use super::{LANDSCAPE, PORTRAIT, gpu, touch};
+use super::{LANDSCAPE, PORTRAIT, gpu, sample_info_page, touch};
 
 /// A picture of the screen at rest: scrolling and fades have finished.
 fn shot(h: &mut Harness<'_, App>, name: &str) {
@@ -727,6 +726,9 @@ fn todays_event_opens_by_itself() {
     // The default list: everyone in a group or registered today, and nobody else.
     assert!(desk.has("Aas Aino"));
     assert!(!desk.has("Õunapuu Ülle"));
+    // The list is virtualised: over a hundred people in it, a screenful of row widgets.
+    let rows = desk.h.query_all_by_role(egui::Role::Button).count();
+    assert!((11..80).contains(&rows), "{rows} buttons on screen");
 }
 
 #[test]

@@ -1,17 +1,17 @@
 "use client";
 
-import { Alert, AutoComplete, Button, Card, Input, InputNumber, Space, Table, Tag, Tooltip, message } from "antd";
+import { Alert, Button, Card, Input, InputNumber, Space, Table, Tag, Tooltip, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { CheckOutlined, CloseOutlined, DownloadOutlined, EditOutlined, UploadOutlined } from "@ant-design/icons";
 import Paragraph from "antd/es/typography/Paragraph";
 import * as XLSX from "xlsx";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCompetitorSearch } from "@/lib/hooks/use-competitor-search";
+import { CompetitorPicker } from "@/components/competitor-picker";
+import type { CompetitorRow } from "@/lib/hooks/use-competitor-search";
 import { useT } from "@/lib/i18n-client";
 import { centsToEuros, formatCents, optionalEurosToCents } from "@/lib/money";
 
-type CompetitorRow = ReturnType<typeof useCompetitorSearch>["filteredRows"][number];
 
 type Voucher = {
   id: string;
@@ -91,10 +91,6 @@ export default function PaymentGroupCompetitorsPage() {
   useEffect(() => {
     loadMembers();
   }, [loadMembers]);
-
-  const { filteredRows: filteredAvailableCompetitors, searchInput, setSearchInput } = useCompetitorSearch({
-    excludedCompetitorIds: members.map((m) => m.eolCode),
-  });
 
   // Every change is one request to the group's API, then the list is read again.
   async function change(path: string, method: string, body?: unknown, errorKey: "saveError" | "deleteError" = "saveError") {
@@ -295,29 +291,6 @@ export default function PaymentGroupCompetitorsPage() {
     },
   ];
 
-  const top5 = filteredAvailableCompetitors.slice(0, 5);
-
-  const autocompleteOptions = searchInput.trim()
-    ? top5.map((row) => ({
-        value: row.competitorId,
-        label: (
-          <Space style={{ width: "100%", justifyContent: "space-between" }}>
-            <span>
-              <strong>{row.firstName} {row.lastName}</strong>
-              {row.club ? ` — ${row.club}` : ""}
-            </span>
-            <span style={{ color: "#8c8c8c" }}>{row.eolNumber}</span>
-          </Space>
-        ),
-        row,
-      }))
-    : [];
-
-  function handleSelect(_: string, option: (typeof autocompleteOptions)[number]) {
-    addCompetitor(option.row);
-    setSearchInput("");
-  }
-
   if (!loading && autoFromRegistrations) {
     return (
       <>
@@ -337,13 +310,10 @@ export default function PaymentGroupCompetitorsPage() {
       {contextHolder}
       <input ref={importInputRef} type="file" accept=".csv,.txt" style={{ display: "none" }} onChange={handleImportFile} />
 
-      <AutoComplete
-        value={searchInput}
-        options={autocompleteOptions}
-        onSearch={setSearchInput}
-        onSelect={handleSelect}
+      <CompetitorPicker
+        excludedCompetitorIds={members.map((m) => m.eolCode)}
         placeholder={t("paymentGroups.searchCompetitors")}
-        style={{ width: "100%" }}
+        onPick={addCompetitor}
       />
 
       <Card

@@ -30,7 +30,6 @@ Cargo workspace at the repo root. pnpm workspace contains only `apps/portal`.
 ```bash
 # Tablet app
 cargo run -p or-tablet                  # run the app (data in the OS local-data dir, or-start-list/)
-cargo run -p or-tablet -- --gallery     # widget gallery with fake data
 cargo test --workspace                  # all Rust tests (UI tests render off-screen, need Vulkan)
 cargo clippy --workspace --all-targets
 

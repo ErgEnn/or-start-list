@@ -84,7 +84,7 @@ In `{local app data}/or-start-list/`:
 
 ### 3.5 Business rules
 
-The rules are specified in `research/07-tablet-architecture.md` section 2 (eligibility E1–E6, pricing P1–P9, lists G1–G5, search S1–S5, quick jump J1–J5, map preference M1–M2, totals T1–T2, validation V1–V4) with 37 test vectors. They are implemented once, in `or-core`. The portal does not compute prices.
+The rules are specified in `research/07-tablet-architecture.md` section 2 (eligibility E1–E6, pricing P1–P9, lists G1–G5, search S1–S6, map preference M1–M2, totals T1–T2, validation V1–V4) with 37 test vectors. They are implemented once, in `or-core`. The portal does not compute prices.
 
 Decisions on the points that report left open:
 
@@ -102,7 +102,7 @@ Second round (same day): the group filters stay visible while searching and the 
 
 Third round (2026-12-27): a list row shows only the EOL code, last name, first name and the registered mark; a payment group is a coloured bar at the row's left edge. Name columns are sized once from the longest names in the directory and names wrap rather than being cut. Numbers use a monospaced font. Search ignores diacritics (s/š, z/ž, o/õ, a/ä, o/ö, u/ü), ranks exact prefix, then normalised prefix, then inside a name, then one typing error; matches are not highlighted. The keyboard has no Š/Ž keys; in landscape it has a numeric pad instead of the number row. The course grid adapts to many courses. A payment group can be assigned on the registration screen (a hand-picked group wins over the automatic one). The tablet shows nothing about vouchers. Settings, setup and info screens are seen about once a year and get no further work.
 
-Specified in `research/06-ux.md`: layouts for both orientations, a docked registration panel instead of pop-ups, the in-app keyboard, colours, sizes and the Estonian string table.
+`research/06-ux.md` is the first design and is kept for its reasoning only: its docked panel, letter index, row colours and side column were dropped as described above. The current screens are the screenshots in `screens/`. The quick-jump rules (J1–J5) of `research/07-tablet-architecture.md` were removed with the letter index.
 
 ### 3.7 Keyboard
 

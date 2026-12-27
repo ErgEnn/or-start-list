@@ -79,11 +79,6 @@ impl Regions {
         let rows = RECENTS_SHOWN.div_ceil(recents_columns(self.landscape));
         ((self.dock.height() - RECENTS_HEADER) / rows as f32).floor()
     }
-
-    /// Whole rows visible in the list at text scale `s`.
-    pub fn visible_rows(&self, s: f32) -> usize {
-        (self.list.height() / row_height(s)).floor() as usize
-    }
 }
 
 /// Columns of the expanded recents strip.

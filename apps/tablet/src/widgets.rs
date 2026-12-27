@@ -251,6 +251,25 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, ink: Color3
     response
 }
 
+/// A choice's background: filled when selected, outlined otherwise, darker while pressed.
+fn choice_background(painter: &egui::Painter, rect: Rect, selected: bool, down: bool) {
+    if selected {
+        let fill = if down {
+            color::PRIMARY_PRESSED
+        } else {
+            color::PRIMARY
+        };
+        painter.rect_filled(rect, RADIUS, fill);
+    } else {
+        let fill = if down {
+            theme::pressed(color::SURFACE)
+        } else {
+            color::SURFACE
+        };
+        painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
+    }
+}
+
 /// A filter or choice chip: optional colour dot, text, and a tick when selected.
 pub fn chip(ui: &mut Ui, s: f32, swatch: Option<Color32>, label: &str, selected: bool) -> Response {
     let font = theme::content_size(s);
@@ -279,24 +298,7 @@ pub fn chip(ui: &mut Ui, s: f32, swatch: Option<Color32>, label: &str, selected:
     if ui.is_rect_visible(rect) {
         let down = response.is_pointer_button_down_on();
         let painter = ui.painter();
-        if selected {
-            painter.rect_filled(
-                rect,
-                RADIUS,
-                if down {
-                    color::PRIMARY_PRESSED
-                } else {
-                    color::PRIMARY
-                },
-            );
-        } else {
-            let fill = if down {
-                theme::pressed(color::SURFACE)
-            } else {
-                color::SURFACE
-            };
-            painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
-        }
+        choice_background(painter, rect, selected, down);
         let content = swatch_width + tick_width + galley.size().x;
         let mut x = rect.center().x - content / 2.0;
         let y = rect.center().y;
@@ -365,24 +367,7 @@ pub fn segmented(ui: &mut Ui, s: f32, labels: &[&str], selected: &mut Option<usi
             }
             let down = response.is_pointer_button_down_on();
             let painter = ui.painter();
-            if is_selected {
-                painter.rect_filled(
-                    rect,
-                    RADIUS,
-                    if down {
-                        color::PRIMARY_PRESSED
-                    } else {
-                        color::PRIMARY
-                    },
-                );
-            } else {
-                let fill = if down {
-                    theme::pressed(color::SURFACE)
-                } else {
-                    color::SURFACE
-                };
-                painter.rect(rect, RADIUS, fill, theme::outline(), StrokeKind::Inside);
-            }
+            choice_background(painter, rect, is_selected, down);
             let ink = if is_selected {
                 Color32::WHITE
             } else {
