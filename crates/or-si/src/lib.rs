@@ -1,215 +1,186 @@
-//! SportIdent station: codec and serial thread.
+//! SPORTident Reader BT over Bluetooth Low Energy.
+//!
+//! The reader runs in readout mode. When a card is inserted it notifies a
+//! "card state" message that already carries the card number, so nothing is
+//! requested from it and no card data is read out.
+//! Protocol: <https://docs.sportident.com/developers/reader-bt>.
 
-pub mod codec;
-
-use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use serialport::{ClearBuffer, SerialPort, SerialPortType};
+use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter, WriteType};
+use btleplug::platform::{Manager, Peripheral};
+use futures_util::StreamExt as _;
+use tokio::sync::oneshot;
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
-/// Silicon Labs CP210x, and the id some SI USB sticks carry.
-const VENDOR_IDS: [u16; 2] = [0x10C4, 0x0525];
-const READ_TIMEOUT: Duration = Duration::from_millis(100);
-const RETRY: Duration = Duration::from_secs(2);
+/// The only service the reader advertises.
+const SERVICE: Uuid = Uuid::from_u128(0xbd510001_6aec_4628_a146_f3e95bc49e62);
+const CARD_STATE: Uuid = Uuid::from_u128(0xbd510012_6aec_4628_a146_f3e95bc49e62);
+const CARD_DATA: Uuid = Uuid::from_u128(0xbd510013_6aec_4628_a146_f3e95bc49e62);
+
+const CARD_STATE_CHANGE: u16 = 0x1101;
+/// Feedback, type OK: the reader beeps and flashes twice.
+const FEEDBACK_OK: [u8; 5] = [0x10, 0x11, 0x01, 0x00, 0x01];
+
+const RETRY: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_secs(1);
+/// How often a quiet connection is checked for still being there.
+const WATCH: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SiEvent {
+    /// `port` is the reader's name, e.g. "Reader BT 123456".
     Connected {
         port: String,
     },
-    /// Follows a `Connected` whose port has failed. Not sent while no station is found.
+    /// Follows a `Connected` whose connection was lost. Not sent while no reader is found.
     Disconnected,
     Card(u32),
     CardRemoved,
 }
 
-/// Dropping it stops the serial thread.
-#[must_use = "dropping the handle stops the serial thread"]
-pub struct SiHandle {
-    _stop: mpsc::Sender<()>,
+/// Decodes one notification of the card state characteristic.
+/// Header: message id and payload length, both u16 little-endian. Payload of a
+/// card state change: card number u32 LE, state u8 (0 out, 1 in), control code u16.
+pub fn decode(message: &[u8]) -> Option<SiEvent> {
+    let (header, payload) = message.split_at_checked(4)?;
+    let id = u16::from_le_bytes([header[0], header[1]]);
+    let length = usize::from(u16::from_le_bytes([header[2], header[3]]));
+    if id != CARD_STATE_CHANGE || payload.len() < length || length < 5 {
+        return None;
+    }
+    let number = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+    match payload[4] {
+        1 => Some(SiEvent::Card(number)),
+        0 => Some(SiEvent::CardRemoved),
+        _ => None,
+    }
 }
 
-/// Starts the serial thread. It looks for a station, reports cards to `sink`, and after a
-/// failure looks again every two seconds. `sink` runs on that thread.
+/// Dropping it stops the reader thread.
+#[must_use = "dropping the handle stops the reader thread"]
+pub struct SiHandle {
+    _stop: oneshot::Sender<()>,
+}
+
+/// Starts the reader thread. It looks for a Reader BT, reports cards to `sink`, and after a
+/// failure looks again. `sink` runs on that thread.
 pub fn spawn(sink: impl Fn(SiEvent) + Send + 'static) -> SiHandle {
-    let (stop, stopped) = mpsc::channel();
-    thread::spawn(move || run(connect, &stopped, &sink));
+    let (stop, stopped) = oneshot::channel();
+    thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_time().build() {
+            Ok(runtime) => runtime,
+            Err(error) => return log::error!("si: no runtime: {error}"),
+        };
+        runtime.block_on(async {
+            tokio::select! {
+                // Resolves when the handle is dropped.
+                _ = stopped => {}
+                () = run(&sink) => {}
+            }
+        });
+    });
     SiHandle { _stop: stop }
 }
 
-fn connect() -> Option<(String, Box<dyn SerialPort>)> {
-    let name = serialport::available_ports()
-        .ok()?
-        .into_iter()
-        .find_map(|p| match p.port_type {
-            SerialPortType::UsbPort(usb) if VENDOR_IDS.contains(&usb.vid) => Some(p.port_name),
-            _ => None,
-        })?;
-    // 8N1 without flow control is the builder's default.
-    let mut port = serialport::new(&name, 38_400)
-        .timeout(READ_TIMEOUT)
-        .open()
-        .ok()?;
-    // A CP210x transmits only with both lines up. Failures are ignored, as the old reader
-    // did: a driver that refuses these calls may still deliver data.
-    let _ = port.write_data_terminal_ready(true);
-    let _ = port.write_request_to_send(true);
-    let _ = port.clear(ClearBuffer::All);
-    port.write_all(&codec::set_master()).ok()?;
-    Some((name, port))
-}
-
-/// Nothing is ever sent on `stop`: it disconnects when the handle is dropped.
-fn run<P: Read + Write>(
-    connect: impl Fn() -> Option<(String, P)>,
-    stop: &Receiver<()>,
-    sink: &impl Fn(SiEvent),
-) {
+async fn run(sink: &impl Fn(SiEvent)) {
     loop {
-        if let Some((name, mut port)) = connect() {
-            sink(SiEvent::Connected { port: name });
-            if read_cards(&mut port, stop, sink).is_ok() {
-                return;
-            }
+        let mut connected = false;
+        if let Err(error) = session(sink, &mut connected).await {
+            log::warn!("si: {error}");
+        }
+        if connected {
             sink(SiEvent::Disconnected);
         }
-        if stop.recv_timeout(RETRY) != Err(RecvTimeoutError::Timeout) {
-            return;
+        sleep(RETRY).await;
+    }
+}
+
+/// Finds a reader, connects and passes its cards on until the connection ends.
+async fn session(sink: &impl Fn(SiEvent), connected: &mut bool) -> btleplug::Result<()> {
+    let manager = Manager::new().await?;
+    let Some(adapter) = manager.adapters().await?.into_iter().next() else {
+        return Ok(());
+    };
+    // The reader advertises for 20 s after it is woken with a card, so the scan just stays on.
+    adapter.start_scan(ScanFilter { services: vec![SERVICE] }).await?;
+    let (reader, name) = loop {
+        if let Some(found) = find(&adapter.peripherals().await?).await {
+            break found;
+        }
+        sleep(POLL).await;
+    };
+    let _ = adapter.stop_scan().await;
+
+    // No pairing: the reader must not be paired in the system's Bluetooth settings.
+    reader.connect().await?;
+    reader.discover_services().await?;
+    let characteristics = reader.characteristics();
+    let Some(card_state) = characteristics.iter().find(|c| c.uuid == CARD_STATE) else {
+        let _ = reader.disconnect().await;
+        return Err(btleplug::Error::NoSuchCharacteristic);
+    };
+    let card_data = characteristics.iter().find(|c| c.uuid == CARD_DATA);
+    let mut notifications = reader.notifications().await?;
+    reader.subscribe(card_state).await?;
+    *connected = true;
+    sink(SiEvent::Connected { port: name });
+
+    loop {
+        match timeout(WATCH, notifications.next()).await {
+            Ok(Some(notification)) if notification.uuid == CARD_STATE => {
+                let Some(event) = decode(&notification.value) else { continue };
+                // In readout mode the reader stays silent until told the card was taken.
+                // The beep is not worth losing the card for, so a failure is ignored.
+                if let (SiEvent::Card(_), Some(card_data)) = (&event, card_data) {
+                    let _ = reader.write(card_data, &FEEDBACK_OK, WriteType::WithResponse).await;
+                }
+                sink(event);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(()),
+            // Not every system ends the stream when the reader goes away.
+            Err(_) if !reader.is_connected().await.unwrap_or(false) => return Ok(()),
+            Err(_) => {}
         }
     }
 }
 
-/// Returns `Ok` when asked to stop and `Err` when the port fails.
-fn read_cards(
-    port: &mut (impl Read + Write),
-    stop: &Receiver<()>,
-    sink: &impl Fn(SiEvent),
-) -> io::Result<()> {
-    let mut framer = codec::Framer::default();
-    let mut buf = [0; 256];
-    while stop.try_recv() == Err(TryRecvError::Empty) {
-        let frames = match port.read(&mut buf) {
-            // End of file. Failing here also keeps a port stuck in that state from spinning.
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => framer.push(&buf[..n]),
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => framer.idle(),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        for event in frames.iter().filter_map(codec::decode) {
-            // The beep is not worth losing the card for: a dead port fails the next read.
-            if matches!(event, SiEvent::Card(_)) && port.write_all(&codec::signal(1)).is_err() {
-                let _ = port.write_all(&codec::ACK);
-            }
-            sink(event);
+async fn find(peripherals: &[Peripheral]) -> Option<(Peripheral, String)> {
+    for peripheral in peripherals {
+        let Ok(Some(properties)) = peripheral.properties().await else { continue };
+        let name = properties.local_name.unwrap_or_default();
+        // Some systems ignore the scan filter.
+        if properties.services.contains(&SERVICE) || name.starts_with("Reader BT") {
+            return Some((peripheral.clone(), name));
         }
     }
-    Ok(())
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
-
     use super::*;
 
-    /// Plays back scripted reads, then times out for ever.
-    struct FakePort {
-        reads: VecDeque<io::Result<Vec<u8>>>,
-        written: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl Read for FakePort {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let bytes = self
-                .reads
-                .pop_front()
-                .unwrap_or(Err(io::ErrorKind::TimedOut.into()))?;
-            buf[..bytes.len()].copy_from_slice(&bytes);
-            Ok(bytes.len())
-        }
-    }
-
-    impl Write for FakePort {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Runs the thread against one fake port; later discoveries find nothing.
-    fn start(
-        reads: Vec<io::Result<Vec<u8>>>,
-    ) -> (mpsc::Sender<()>, Receiver<SiEvent>, Arc<Mutex<Vec<u8>>>) {
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let port = Mutex::new(Some(FakePort {
-            reads: reads.into(),
-            written: written.clone(),
-        }));
-        let (stop, stopped) = mpsc::channel();
-        let (sink, events) = mpsc::channel();
-        thread::spawn(move || {
-            run(
-                || Some(("fake".to_owned(), port.lock().unwrap().take()?)),
-                &stopped,
-                &|event| sink.send(event).unwrap(),
-            )
-        });
-        (stop, events, written)
-    }
-
-    /// Long enough for the thread to react, shorter than its retry wait.
-    const WAIT: Duration = Duration::from_secs(1);
-
-    /// The thread has ended once its sink is gone.
-    const ENDED: Result<SiEvent, RecvTimeoutError> = Err(RecvTimeoutError::Disconnected);
-
-    fn connected() -> Result<SiEvent, RecvTimeoutError> {
-        Ok(SiEvent::Connected {
-            port: "fake".to_owned(),
-        })
+    #[test]
+    fn a_card_state_change_gives_the_card_number() {
+        // id 0x1101, 7 bytes: card 8001234, in, control code 31
+        let number = 8_001_234_u32.to_le_bytes();
+        let message = |state| [&[0x01, 0x11, 0x07, 0x00][..], &number, &[state, 31, 0]].concat();
+        assert_eq!(decode(&message(1)), Some(SiEvent::Card(8_001_234)));
+        assert_eq!(decode(&message(0)), Some(SiEvent::CardRemoved));
+        assert_eq!(decode(&message(7)), None);
     }
 
     #[test]
-    fn reports_cards_and_beeps_then_disconnects_on_a_read_error() {
-        let card = codec::command(0xE8, &[0x00, 0x03, 0x0F, 0x12, 0x34, 0x56]);
-        let (stop, events, written) = start(vec![
-            Ok(codec::command(0xF0, &[0x00, 0x03, 0x4D])),
-            Ok(card[..5].to_vec()),
-            Ok(card[5..].to_vec()),
-            Err(io::ErrorKind::TimedOut.into()),
-            Ok(codec::command(0xE7, &[0x00, 0x03, 0x0F, 0x12, 0x34, 0x56])),
-            Err(io::ErrorKind::BrokenPipe.into()),
-        ]);
-        assert_eq!(
-            (0..4)
-                .map(|_| events.recv_timeout(WAIT))
-                .collect::<Vec<_>>(),
-            [
-                connected(),
-                Ok(SiEvent::Card(1_193_046)),
-                Ok(SiEvent::CardRemoved),
-                Ok(SiEvent::Disconnected),
-            ]
-        );
-        assert_eq!(*written.lock().unwrap(), codec::signal(1));
-        // The thread is now waiting to retry; dropping the handle must not wait that out.
-        drop(stop);
-        assert_eq!(events.recv_timeout(WAIT), ENDED);
-    }
-
-    #[test]
-    fn stops_while_connected() {
-        let (stop, events, _) = start(vec![]);
-        assert_eq!(events.recv_timeout(WAIT), connected());
-        drop(stop);
-        assert_eq!(events.recv_timeout(WAIT), ENDED);
+    fn other_and_broken_messages_are_ignored() {
+        // The documentation's example of minimal card data (id 0x1102).
+        assert_eq!(decode(&[0x02, 0x11, 0x07, 0x00, 1, 2, 3, 4, 0, 0, 0]), None);
+        assert_eq!(decode(&[]), None);
+        assert_eq!(decode(&[0x01, 0x11, 0x07]), None);
+        // says 7 bytes, carries 3
+        assert_eq!(decode(&[0x01, 0x11, 0x07, 0x00, 1, 2, 3]), None);
     }
 }

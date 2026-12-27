@@ -20,7 +20,7 @@ This is the from-scratch rewrite. The design and the reasons behind it are in `d
 - **crates/or-core** — pure business rules and the in-memory model. No disk, network, clock or threads.
 - **crates/or-store** — SQLite: append-only event log, mirrored portal data, the store thread, journal file
 - **crates/or-sync** — sync protocol client and the sync thread
-- **crates/or-si** — SportIdent station codec and serial thread
+- **crates/or-si** — SPORTident Reader BT over Bluetooth LE: message decoder and reader thread
 - **protocol/fixtures** — example protocol messages, parsed by both the Rust and the portal tests
 
 Cargo workspace at the repo root. pnpm workspace contains only `apps/portal`.
@@ -52,7 +52,7 @@ OR_E2E_URL=… OR_E2E_PAIRING_CODE=… cargo test -p or-tablet --test portal_e2e
 
 ### Tablet
 
-Four threads: UI (owns the in-memory model, never touches disk or network), store (the only SQLite writer), sync (HTTP, always with timeouts), SI (serial port). They talk through channels.
+Four threads: UI (owns the in-memory model, never touches disk or network), store (the only SQLite writer), sync (HTTP, always with timeouts), SI (Bluetooth LE). They talk through channels.
 
 A save: the core validates and prices the draft → the store thread appends the events to the log and applies them in one SQLite transaction (`synchronous=FULL`), then appends them to `journal.jsonl` → only then the UI shows "saved" → the sync thread uploads when the portal is reachable.
 

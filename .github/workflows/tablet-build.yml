@@ -74,7 +74,7 @@ jobs:
 
       # The UI tests render off-screen through Vulkan; lavapipe is a CPU implementation.
       - name: Install software Vulkan
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libudev-dev libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libdbus-1-dev libssl-dev pkg-config
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

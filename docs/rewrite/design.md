@@ -24,7 +24,7 @@ Cargo.toml                 workspace: crates/*, apps/tablet
 crates/or-core             pure rules and in-memory model. No disk, network, clock or threads.
 crates/or-store            SQLite: event log, mirrored tables, the store thread, journal file
 crates/or-sync             wire types, HTTP client, the sync thread
-crates/or-si               SportIdent station: codec and serial thread
+crates/or-si               SPORTident Reader BT over Bluetooth LE
 apps/tablet                the exe: window, screens, on-screen keyboard, strings
 apps/portal                Next.js portal
 protocol/fixtures          example messages, parsed by both Rust and portal tests
@@ -42,7 +42,7 @@ Detail: `research/07-tablet-architecture.md` (threads, model, search, SQLite sch
 | UI | the in-memory model, the open registration draft | nothing |
 | Store | the only read-write SQLite connection, the journal file | its command channel, disk |
 | Sync | the HTTP client, a read-only SQLite connection | the network, always with timeouts |
-| SI | the serial port | serial reads (100 ms timeout) |
+| SI | the Bluetooth connection to the Reader BT | waits for card notifications |
 
 Threads talk through channels. No lock is shared with the UI thread.
 
@@ -229,7 +229,7 @@ Nothing in this rewrite has run on the tablet (section 13 lists what was checked
 6. Time a save: it should feel instant (the disk flush on this tablet's storage is unmeasured).
 7. Rotate the tablet with the registration panel open, and with the keyboard open.
 8. Windows settings: touch keyboard "Never", Smart App Control Off, a Defender exclusion for the app folder, no pending Windows Update on event day.
-9. Plug in the SI station and read a card.
+9. SI reader (SPORTident Reader BT, readout mode, not paired in Windows' Bluetooth settings): wake it with a card, check the SI chip in the app shows it connected, insert a card and check the person opens and the reader beeps. Leave it idle, then check it reconnects. None of this has run against a real reader.
 10. Run `or-tablet.exe --bench`; it writes `bench.txt` into the data directory. Search should take a few milliseconds and a save to disk well under 50 ms.
 11. Pair with the portal on the event's real network; check the first download finishes and the time it takes.
 
