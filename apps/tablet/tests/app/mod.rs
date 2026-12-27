@@ -564,6 +564,7 @@ impl Desk {
             keyboard_open: true,
             recents_expanded: true,
             row_height: layout::row_height(self.app().text_scale()),
+            banner: 0.0,
         });
         let keys = keyboard::key_rects(regions.keyboard.expect("keyboard"), self.key_layout());
         self.type_on(&keys, text);
@@ -870,6 +871,7 @@ fn the_list_ends_at_the_keyboard_and_the_si_button_is_clear_of_the_clear_button(
             keyboard_open: true,
             recents_expanded: true,
             row_height: layout::row_height(desk.app().text_scale()),
+            banner: 0.0,
         });
         let keyboard = regions.keyboard.unwrap();
         assert_eq!(keyboard.width(), size.x, "the keyboard has the full width");
@@ -895,6 +897,87 @@ fn the_list_ends_at_the_keyboard_and_the_si_button_is_clear_of_the_clear_button(
         let clear = desk.h.get_by_label(strings::CLEAR_SEARCH).rect();
         assert_eq!(si.size(), new.size(), "as big as + Uus");
         assert!(si.left() - clear.right() >= 24.0, "{clear:?} {si:?}");
+    }
+}
+
+#[test]
+fn the_list_ends_on_a_whole_row_above_the_recents_also_under_the_banner() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        for banner in [false, true] {
+            let mut desk = Desk::new(size, false, &THREE_EVENTS);
+            if banner {
+                // Another event than today's is open: the banner offers today's.
+                desk.tap("Neljapäevak 12 · 19.12.2026");
+                desk.tap("Neljapäevak 11");
+                desk.tap(strings::OPEN_ANYWAY);
+                assert!(desk.has(&strings::open_today_event("Neljapäevak 12")));
+            }
+            let strip = strings::recent_registrations(desk.app().model.registrations().len());
+            // The strip with its four lines, as one line, and the keyboard up.
+            for step in ["expanded", "collapsed", "keyboard"] {
+                match step {
+                    "collapsed" => desk.tap(&strip),
+                    "keyboard" => desk.tap(strings::SEARCH_PLACEHOLDER),
+                    _ => {}
+                }
+                desk.steps(2);
+                let case = format!("{size:?} banner {banner} {step}");
+                // What the list ends at: the strip, or in landscape the keys.
+                let below = if step == "keyboard" && size == LANDSCAPE {
+                    let regions = layout::regions(&LayoutInput {
+                        screen: Rect::from_min_size(Pos2::ZERO, size),
+                        keyboard_open: true,
+                        recents_expanded: true,
+                        row_height: layout::row_height(desk.app().text_scale()),
+                        banner: if banner { layout::BANNER } else { 0.0 },
+                    });
+                    regions.keyboard.unwrap().top()
+                } else {
+                    desk.h.get_by_label(&strip).rect().top()
+                };
+                // The rows: full-width buttons above that line.
+                let rows: Vec<Rect> = (desk.h.query_all_by_role(egui::Role::Button))
+                    .map(|node| node.rect())
+                    .filter(|rect| rect.width() == size.x && rect.top() < below - 0.5)
+                    .collect();
+                assert!(rows.len() >= 3, "{case}: {} rows", rows.len());
+                let last = rows.iter().map(|row| row.bottom()).fold(0.0, f32::max);
+                assert!(
+                    (last - below).abs() < 0.5,
+                    "{case}: the last row ends at {last}, the list at {below}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_registered_mark_follows_the_first_name_in_one_column() {
+    for size in [LANDSCAPE, PORTRAIT] {
+        let mut desk = Desk::new(size, false, &THREE_EVENTS);
+        let marks = |desk: &Desk| -> Vec<Rect> {
+            (desk.h.query_all_by_label_contains("Registreeritud: "))
+                .map(|node| node.rect())
+                .collect()
+        };
+        let mut seen = marks(&desk);
+        assert!(!seen.is_empty(), "a registered row is on the first screen");
+        desk.scroll_to(LONG_NAME);
+        seen.extend(marks(&desk));
+        desk.scroll_to("Tamm Mari");
+        seen.extend(marks(&desk));
+        desk.search("KASK P");
+        seen.extend(marks(&desk));
+        assert!(seen.len() >= 3, "{} marks", seen.len());
+        let x = seen[0].left();
+        for mark in &seen {
+            assert_eq!(mark.left(), x, "one column, in {size:?}");
+            assert!(mark.right() <= size.x - 12.0, "{mark:?} in {size:?}");
+        }
+        // Next to the names, not across the screen from them.
+        if size == LANDSCAPE {
+            assert!(x < 0.65 * size.x, "the mark is at {x}");
+        }
     }
 }
 
@@ -1357,6 +1440,10 @@ fn twelve_and_twenty_courses_fit_the_screen() {
                 );
                 buttons.push(rect);
             }
+            // No button is alone on the last row.
+            let last = buttons.iter().map(|rect| rect.top()).fold(0.0, f32::max);
+            let on_last = buttons.iter().filter(|rect| rect.top() == last).count();
+            assert!(on_last > 1, "{count} courses in {size:?}: a lone last button");
             assert!(
                 !desk.has(strings::MORE_BELOW),
                 "{count} courses in {size:?} need no scrolling"
@@ -1402,6 +1489,7 @@ fn the_landscape_keyboard_has_a_number_pad() {
         keyboard_open: true,
         recents_expanded: true,
         row_height: layout::row_height(desk.app().text_scale()),
+        banner: 0.0,
     });
     let keys = keyboard::key_rects(regions.keyboard.unwrap(), KeyLayout::SearchWide);
     let backspaces: Vec<Rect> = (keys.iter())
@@ -1795,6 +1883,11 @@ fn shots(size: Vec2, suffix: &str) {
     desk.tap("Neljapäevak 11");
     shot(&mut desk.h, &format!("app_events_{suffix}.png"));
     desk.tap(strings::OPEN_ANYWAY);
+    shot(&mut desk.h, &format!("app_banner_{suffix}.png"));
+    desk.tap(strings::SEARCH_PLACEHOLDER);
+    shot(&mut desk.h, &format!("app_banner_keyboard_{suffix}.png"));
+    desk.h.key_press(egui::Key::Escape);
+    desk.steps(2);
     desk.scroll_to("Kask Peeter");
     desk.tap("Kask Peeter");
     shot(&mut desk.h, &format!("app_wrong_date_{suffix}.png"));
@@ -2500,11 +2593,13 @@ fn an_si_card_opens_its_owner_and_waits_while_someone_is_being_registered() {
         desk.tap(strings::CANCEL);
     }
 
-    // Nobody has this card: the number goes to the search.
+    // Nobody has this card: the number goes to the search, and no toast
+    // covers the list.
+    desk.h.state_mut().toast = None;
     desk.send(Msg::Si(SiEvent::Card(555)));
     assert_eq!(open_competitor(&desk), None);
     assert_eq!(desk.app().query.text, "555");
-    assert_eq!(toast(&desk), Some(strings::si_card_unknown(555).as_str()));
+    assert_eq!(toast(&desk), None);
     assert!(
         !desk.has(&strings::add_with_code("555")),
         "a card number is not a code to add someone under"
@@ -2521,18 +2616,17 @@ fn an_si_card_opens_its_owner_and_waits_while_someone_is_being_registered() {
         assert!(desk.has("Tamm Jüri") && desk.has("Õunapuu Ülle"));
     };
     shared(&desk);
-    assert_eq!(
-        toast(&desk),
-        Some(strings::si_card_shared(SHARED_CARD).as_str())
-    );
+    assert_eq!(toast(&desk), None, "the list says it");
     desk.tap(strings::CLEAR_SEARCH);
     desk.tap("Kool 21");
     desk.tap("Tamm Jüri");
     desk.send(Msg::Si(SiEvent::Card(SHARED_CARD)));
     assert_eq!(open_competitor(&desk), Some(JYRI));
     desk.tap(strings::CANCEL);
+    desk.h.state_mut().toast = None;
     desk.tap(&chip(&SHARED_CARD.to_string()));
     shared(&desk);
+    assert_eq!(toast(&desk), None);
 
     // A card that only starts like someone's is not theirs.
     desk.send(Msg::Si(SiEvent::Card(800_123)));

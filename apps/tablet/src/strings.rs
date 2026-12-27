@@ -199,6 +199,11 @@ pub fn last_n(count: usize) -> String {
     format!("Viimased {count}")
 }
 
+/// The list row's mark, read aloud.
+pub fn registered_on(course: &str) -> String {
+    format!("Registreeritud: {course}")
+}
+
 pub fn registered_at(time: &str) -> String {
     format!("Registreeritud {time}")
 }
@@ -295,14 +300,6 @@ pub fn method_total(method: &str, count: usize, amount: &str) -> String {
 }
 
 // Toasts are one line: keep these short.
-pub fn si_card_unknown(card: u32) -> String {
-    format!("SI {card}: selle kaardiga võistlejat ei leitud.")
-}
-
-pub fn si_card_shared(card: u32) -> String {
-    format!("SI {card}: kaart on mitmel võistlejal. Vali nimekirjast.")
-}
-
 pub fn si_reader_on(port: &str) -> String {
     format!("{SI_CONNECTED} ({port})")
 }

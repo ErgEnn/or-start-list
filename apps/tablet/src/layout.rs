@@ -12,6 +12,8 @@ pub const RECENTS_SHOWN: usize = 4;
 pub const PANEL_FOOTER: f32 = 80.0;
 /// The column titles above the list.
 pub const TABLE_HEADER: f32 = 40.0;
+/// The "open today's event" banner above the table, when it shows.
+pub const BANNER: f32 = 64.0;
 pub const KEYBOARD_MAX_WIDTH: f32 = 900.0;
 const KEYBOARD_MIN_HEIGHT: f32 = 276.0;
 
@@ -46,6 +48,8 @@ pub struct LayoutInput {
     /// [`row_height`] at the text scale in use: under the keyboard the list
     /// ends on a whole row.
     pub row_height: f32,
+    /// Height of the banner above the table: [`BANNER`] or nothing.
+    pub banner: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,16 +59,27 @@ pub struct Regions {
     pub search: Rect,
     /// The group filters: also there while searching, which they narrow.
     pub chips: Rect,
+    pub banner: Rect,
     pub table_header: Rect,
     pub list: Rect,
     /// Full width; the keys are centred in it, at most 900 wide.
     pub keyboard: Option<Rect>,
     /// The recents strip under the list. One line while the keyboard is open;
-    /// nothing at all in landscape, where the list needs the height.
+    /// nothing at all in landscape, where the list needs the height. With
+    /// the keyboard hidden it also takes the part of a row the list has left.
     pub dock: Rect,
+    /// The strip shows its four lines, not one.
+    pub recents_expanded: bool,
 }
 
 impl Regions {
+    /// Height of one line of the expanded strip: [`RECENTS_ROW`], or more
+    /// when the strip took the list's spare part of a row.
+    pub fn recents_row(&self) -> f32 {
+        let rows = RECENTS_SHOWN.div_ceil(recents_columns(self.landscape));
+        ((self.dock.height() - RECENTS_HEADER) / rows as f32).floor()
+    }
+
     /// Whole rows visible in the list at text scale `s`.
     pub fn visible_rows(&self, s: f32) -> usize {
         (self.list.height() / row_height(s)).floor() as usize
@@ -89,9 +104,11 @@ pub fn regions(input: &LayoutInput) -> Regions {
     let header = take_top(&mut rest, header_h);
     let search = take_top(&mut rest, search_h);
     let chips = take_top(&mut rest, CHIPS_ROW);
+    let banner = take_top(&mut rest, input.banner);
     let table_header = take_top(&mut rest, TABLE_HEADER);
 
-    let recents = if !input.keyboard_open && input.recents_expanded {
+    let recents_expanded = !input.keyboard_open && input.recents_expanded;
+    let mut recents = if recents_expanded {
         let rows = RECENTS_SHOWN.div_ceil(recents_columns(landscape));
         RECENTS_HEADER + rows as f32 * RECENTS_ROW
     } else if input.keyboard_open && landscape {
@@ -99,6 +116,13 @@ pub fn regions(input: &LayoutInput) -> Regions {
     } else {
         RECENTS_ROW
     };
+    let row = input.row_height.max(1.0);
+    // The list ends on a whole row: without the keyboard, the strip takes
+    // what is left of one.
+    let list = rest.height() - recents;
+    if !input.keyboard_open && list >= row {
+        recents += list.rem_euclid(row);
+    }
     let keyboard = input.keyboard_open.then(|| {
         // The keyboard gives or takes part of a row, so that the list ends on
         // a whole one instead of a row cut in half at the keys.
@@ -106,7 +130,6 @@ pub fn regions(input: &LayoutInput) -> Regions {
         let rows = if landscape { 0.8 } else { 1.0 };
         let mut height = (rows * keyboard_height(size.y)).round();
         let list = rest.height() - recents - height;
-        let row = input.row_height.max(1.0);
         let cut = list.rem_euclid(row);
         if list > 0.0 && cut > 0.0 {
             if height - (row - cut) >= rows * KEYBOARD_MIN_HEIGHT {
@@ -124,10 +147,12 @@ pub fn regions(input: &LayoutInput) -> Regions {
         header,
         search,
         chips,
+        banner,
         table_header,
         list: rest,
         keyboard,
         dock,
+        recents_expanded,
     }
 }
 
@@ -157,6 +182,7 @@ mod tests {
             keyboard_open,
             recents_expanded: true,
             row_height: row_height(s),
+            banner: 0.0,
         }
     }
 
@@ -204,13 +230,15 @@ mod tests {
         assert_eq!(r.table_header.height(), 40.0);
         assert_eq!(
             r.list,
-            Rect::from_min_max(pos2(0.0, 232.0), pos2(1280.0, 672.0))
+            Rect::from_min_max(pos2(0.0, 232.0), pos2(1280.0, 624.0))
         );
-        // Four recents in two columns under a header.
+        // Four recents in two columns under a header, and the 48 px that
+        // were not a whole row of the list.
         assert_eq!(
             r.dock,
-            Rect::from_min_max(pos2(0.0, 672.0), pos2(1280.0, 800.0))
+            Rect::from_min_max(pos2(0.0, 624.0), pos2(1280.0, 800.0))
         );
+        assert_eq!(r.recents_row(), 68.0);
         assert_eq!(r.keyboard, None);
     }
 
@@ -232,9 +260,9 @@ mod tests {
         assert!(!r.landscape);
         assert_eq!(
             r.list,
-            Rect::from_min_max(pos2(0.0, 232.0), pos2(800.0, 1064.0))
+            Rect::from_min_max(pos2(0.0, 232.0), pos2(800.0, 1016.0))
         );
-        assert_eq!(r.dock.height(), 216.0);
+        assert_eq!(r.dock.height(), 264.0);
 
         let r = regions(&input(800.0, 1280.0, true));
         assert_eq!(r.list.height(), 12.0 * 56.0);
@@ -262,6 +290,34 @@ mod tests {
     }
 
     #[test]
+    fn the_list_ends_on_a_whole_row_at_the_strip_and_under_the_banner() {
+        for (w, h) in [(1280.0, 800.0), (800.0, 1280.0), (1280.0, 720.0)] {
+            for s in [1.0, 1.25, 1.5, 2.0, 2.5] {
+                for (keyboard_open, expanded, banner) in [
+                    (false, true, 0.0),
+                    (false, false, 0.0),
+                    (false, true, BANNER),
+                    (false, false, BANNER),
+                    (true, true, BANNER),
+                ] {
+                    let mut i = input_at(w, h, keyboard_open, s);
+                    (i.recents_expanded, i.banner) = (expanded, banner);
+                    let r = regions(&i);
+                    let rows = r.list.height() / row_height(s);
+                    let case = format!("{w}×{h} s = {s} {keyboard_open} {expanded} {banner}");
+                    assert_eq!(rows.fract(), 0.0, "{case}: {rows} rows");
+                    assert!(rows >= 1.0, "{case}: {rows} rows");
+                    assert_eq!(r.banner.height(), banner, "{case}");
+                    assert_eq!(r.table_header.top(), r.banner.bottom(), "{case}");
+                    if r.recents_expanded {
+                        assert!(r.recents_row() >= RECENTS_ROW, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn short_window_uses_compact_chrome() {
         let r = regions(&input(1280.0, 720.0, true));
         assert_eq!(r.header.height(), 48.0);
@@ -273,7 +329,8 @@ mod tests {
         for (w, h) in [(1280.0, 800.0), (800.0, 1280.0)] {
             let mut i = input(w, h, false);
             i.recents_expanded = false;
-            assert_eq!(regions(&i).dock.height(), RECENTS_ROW);
+            let dock = regions(&i).dock.height();
+            assert!((RECENTS_ROW..RECENTS_ROW + 56.0).contains(&dock), "{dock}");
         }
     }
 
@@ -292,6 +349,7 @@ mod tests {
                     Some(r.header),
                     Some(r.search),
                     Some(r.chips),
+                    Some(r.banner),
                     Some(r.table_header),
                     Some(r.list),
                     r.keyboard,

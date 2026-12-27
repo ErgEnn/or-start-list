@@ -339,6 +339,7 @@ fn typing_on_the_mock_searches_and_marks_matches() {
         keyboard_open: true,
         recents_expanded: true,
         row_height: layout::row_height(h.state().text_scale),
+        banner: 0.0,
     });
     let keys = keyboard::key_rects(
         regions.keyboard.expect("keyboard open"),
@@ -386,8 +387,14 @@ fn the_longest_name_is_shown_in_full_in_columns_sized_for_it() {
                     // In order, apart, and clear of the registered mark.
                     assert!(columns.eol_right < columns.last, "{at}");
                     assert!(columns.last + columns.last_width < columns.first, "{at}");
+                    // The mark comes straight after the first names and stays on the row.
+                    assert!(columns.first + columns.first_width < columns.status, "{at}");
                     assert!(
-                        columns.first + columns.first_width <= width - columns.status,
+                        columns.status - (columns.first + columns.first_width) <= f32::max(24.0, 16.0 * s),
+                        "{at}"
+                    );
+                    assert!(
+                        columns.status + columns.status_width <= width - 12.0 + 0.01,
                         "{at}"
                     );
                     // Every letter of every name is laid out inside its column and row.

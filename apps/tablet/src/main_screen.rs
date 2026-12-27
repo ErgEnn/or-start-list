@@ -13,7 +13,7 @@ use or_sync::{Blocker, Link, SyncStatus};
 use crate::app::{App, Screen, date_text, hhmm};
 use crate::icons::{self, Icon};
 use crate::keyboard::{self, KeyAction, KeyLayout, Query};
-use crate::layout::{self, LayoutInput, RECENTS_HEADER, RECENTS_ROW, RECENTS_SHOWN};
+use crate::layout::{self, LayoutInput, RECENTS_HEADER, RECENTS_SHOWN};
 use crate::panel::{self, Action};
 use crate::strings;
 use crate::theme::{self, CHROME_FONT, CHROME_SCALE, GAP, PAD, color, regular};
@@ -43,11 +43,13 @@ impl App {
             return self.show_toast(ui, free);
         }
         let columns = self.list_columns(ui, screen.width(), s);
+        let banner = self.event_to_offer();
         let regions = layout::regions(&LayoutInput {
             screen,
             keyboard_open: self.keyboard_open && self.settings.keyboard == KeyboardMode::App,
             recents_expanded: self.recents_expanded,
             row_height: columns.row_height,
+            banner: banner.as_ref().map_or(0.0, |_| layout::BANNER),
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -58,11 +60,11 @@ impl App {
         self.header(ui, regions.header);
         self.search_row(ui, regions.search);
         self.chips_row(ui, regions.chips);
-        let table = regions.table_header.union(regions.list);
-        let table = self.todays_event_banner(ui, table);
-        let (titles, rows) = table.split_top_bottom_at_y(table.top() + layout::TABLE_HEADER);
-        widgets::list_header(ui, titles, &columns);
-        self.list(ui, rows, s, &columns);
+        if let Some((id, label)) = banner {
+            self.todays_event_banner(ui, regions.banner, id, &label);
+        }
+        widgets::list_header(ui, regions.table_header, &columns);
+        self.list(ui, regions.list, s, &columns);
 
         if let Some(rect) = regions.keyboard {
             let keys = if landscape {
@@ -79,7 +81,7 @@ impl App {
         }
 
         if regions.dock.height() > 0.0 {
-            self.recents_strip(ui, regions.dock, landscape, s);
+            self.recents_strip(ui, &regions, s);
         }
 
         self.show_toast(ui, regions.list);
@@ -273,18 +275,17 @@ impl App {
         }
     }
 
-    /// The open event is not today's and exactly one other is: one tap fixes it.
-    /// Returns what is left of the list region.
-    fn todays_event_banner(&mut self, ui: &mut Ui, list: Rect) -> Rect {
+    /// The open event is not today's and exactly one other is: its id and
+    /// the label of the banner that opens it.
+    fn event_to_offer(&self) -> Option<(String, String)> {
         let selected = self.model.selected_event().map(|event| event.id.as_str());
-        let Some(event) = self
-            .todays_event()
+        self.todays_event()
             .filter(|event| Some(event.id.as_str()) != selected)
-        else {
-            return list;
-        };
-        let (id, label) = (event.id.clone(), strings::open_today_event(&event.name));
-        let (bar, rest) = list.split_top_bottom_at_y(list.top() + 64.0);
+            .map(|event| (event.id.clone(), strings::open_today_event(&event.name)))
+    }
+
+    /// One tap opens today's event.
+    fn todays_event_banner(&mut self, ui: &mut Ui, bar: Rect, id: String, label: &str) {
         ui.painter()
             .rect_filled(bar, 0, theme::tint(color::WARN, 0.35));
         let inner = bar.shrink2(vec2(PAD, GAP));
@@ -294,7 +295,7 @@ impl App {
                 inner.size(),
                 ButtonKind::Warn,
                 None,
-                &label,
+                label,
                 CHROME_SCALE,
             )
             .clicked()
@@ -302,7 +303,6 @@ impl App {
         if open {
             self.select_event(id);
         }
-        rest
     }
 
     /// Runs the search when the query, the filter or the data changed. With
@@ -507,7 +507,8 @@ impl App {
 
     /// The recents under the list: the last four registrations, each with
     /// the running total it ends, or collapsed to one line.
-    fn recents_strip(&mut self, ui: &mut Ui, rect: Rect, landscape: bool, s: f32) {
+    fn recents_strip(&mut self, ui: &mut Ui, regions: &layout::Regions, s: f32) {
+        let (rect, landscape, row) = (regions.dock, regions.landscape, regions.recents_row());
         ui.painter().rect_filled(rect, 0, color::SURFACE);
         ui.painter().hline(
             rect.x_range(),
@@ -519,7 +520,7 @@ impl App {
         let totals = self.model.totals();
         let lines = self.recents(RECENTS_SHOWN);
 
-        if rect.height() <= RECENTS_ROW {
+        if !regions.recents_expanded {
             // Collapsed: the newest line, then the running totals.
             let response = widgets::tap_target(ui, rect, Sense::click());
             response.widget_info(|| {
@@ -614,9 +615,9 @@ impl App {
         for (index, (id, time, name, course, cents)) in lines.iter().enumerate() {
             let min = pos2(
                 rect.left() + (index / rows) as f32 * width,
-                header.bottom() + (index % rows) as f32 * RECENTS_ROW,
+                header.bottom() + (index % rows) as f32 * row,
             );
-            let line = Rect::from_min_size(min, vec2(width, RECENTS_ROW));
+            let line = Rect::from_min_size(min, vec2(width, row));
             // Left: the registration. Right: the running total it ends.
             let (entry_rect, total_rect) = line.split_left_right_at_fraction(0.6);
             if recents_tap(ui, line, name, course) {

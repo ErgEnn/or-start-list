@@ -459,7 +459,7 @@ impl App {
 
     /// A card was read, or the SI button holding one was tapped. One owner:
     /// their registration opens. Several, or none: the number goes to the
-    /// search. While someone is being registered, or away from the main
+    /// search, without a word: the list shows who it found. While someone is being registered, or away from the main
     /// screen, nothing moves and nothing is said: the card waits on the button.
     pub(crate) fn read_card(&mut self, number: u32) {
         self.si_card = Some(number);
@@ -488,11 +488,6 @@ impl App {
             text: number.to_string(),
             stale: true,
         };
-        self.notify(if owners.is_empty() {
-            strings::si_card_unknown(number)
-        } else {
-            strings::si_card_shared(number)
-        });
     }
 
     /// A toast that only says something.

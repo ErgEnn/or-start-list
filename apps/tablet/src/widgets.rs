@@ -481,7 +481,9 @@ pub fn course_button(
         // A grid of many courses has lower buttons: the name gives way first.
         let f = theme::content_size(s);
         let large = size.y >= theme::course_button_height(s).min(1.2 * (1.4 * f + small_line(s)));
-        let name_size = if large { 1.4 * f } else { f };
+        // A button taller than usual carries a bigger name, within reason.
+        let grown = (size.y / theme::course_button_height(s)).clamp(1.0, 1.3);
+        let name_size = if large { 1.4 * f * grown } else { f };
         let name = fitted(ui, course.name, semibold(name_size), ink, inner);
         if let Some(length) = course.length {
             let length = fitted(ui, length, regular(theme::secondary_size(s)), dim, inner);
@@ -530,10 +532,32 @@ pub fn course_button_min_height(s: f32) -> f32 {
         .min(theme::course_button_height(s))
 }
 
+/// With height to spare a course button grows to this and no further.
+const COURSE_BUTTON_TALLEST: f32 = 120.0;
+
+/// `columns`, unless that leaves one button alone on the last row: then the
+/// count up to `most` that does not, with the fewest rows and, of those, the
+/// fullest last row.
+fn course_columns(count: usize, columns: usize, most: usize) -> usize {
+    let lone = |columns: usize| columns > 1 && count % columns == 1;
+    if !lone(columns) {
+        return columns;
+    }
+    (columns..=most)
+        .filter(|columns| !lone(*columns))
+        .min_by_key(|columns| {
+            let rows = count.div_ceil(*columns);
+            (rows, rows * columns - count)
+        })
+        .unwrap_or(columns)
+}
+
 /// The course buttons as a grid of equal cells filling the available width,
 /// each at least `min_cell` wide. An event with many courses would not fit
 /// `max_height` that way: then the grid takes more columns and lower buttons,
 /// down to [`course_button_min_height`], and only past that grows taller.
+/// Height to spare goes to the buttons, up to [`COURSE_BUTTON_TALLEST`].
+/// No button is left alone on the last row when another column count helps.
 /// Returns true when the choice changed.
 pub fn course_grid(
     ui: &mut Ui,
@@ -575,15 +599,23 @@ pub fn course_grid(
             .max(min_cell)
             .max(72.0),
     ));
-    let (columns, height) = if height_of(roomy) >= full {
-        (roomy, full)
+    let most = fitting((widest(semibold(f)) + 2.0 * GAP).max(72.0));
+    let columns = if height_of(roomy) >= full {
+        roomy
     } else {
-        let most = fitting((widest(semibold(f)) + 2.0 * GAP).max(72.0));
         let columns = (roomy.min(most)..=most)
             .find(|columns| height_of(*columns) >= least)
             .unwrap_or(most);
-        (even(columns), height_of(columns).clamp(least, full))
+        even(columns)
     };
+    let columns = course_columns(count, columns, most);
+    // An unbounded grid (a scrolling page) keeps the usual height.
+    let tallest = if max_height.is_finite() {
+        COURSE_BUTTON_TALLEST.max(full)
+    } else {
+        full
+    };
+    let height = height_of(columns).clamp(least, tallest);
     let cell = vec2(
         (width - GAP * (columns as f32 - 1.0)) / columns as f32,
         height,
@@ -851,8 +883,8 @@ pub struct RowData<'a> {
 /// Width of the payment-group bar at a row's left edge.
 const GROUP_BAR: f32 = 6.0;
 
-/// The table's columns: EOL code, last name, first name and, at the right
-/// edge, the registered mark. The same for every row of a list: they come
+/// The table's columns: EOL code, last name, first name and, right after
+/// it, the registered mark. The same for every row of a list: they come
 /// from the longest names there are, not from the rows on screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListColumns {
@@ -862,8 +894,10 @@ pub struct ListColumns {
     pub last_width: f32,
     pub first: f32,
     pub first_width: f32,
-    /// Width kept for the registered mark at the right edge.
+    /// Left edge of the registered mark: straight after the first names.
     pub status: f32,
+    /// The widest the mark gets.
+    pub status_width: f32,
     /// Every row is this high: enough for the longest name, wrapped if it must be.
     pub row_height: f32,
 }
@@ -913,11 +947,12 @@ pub fn list_columns(
     let pill = courses
         .map(|course| registered_label(ui, s, course).size().x)
         .fold(0.0, f32::max);
-    let status = (12.0 + 8.0 + small + 4.0 + pill + 10.0 + 12.0).min(0.3 * width);
+    let status_width = (8.0 + small + 4.0 + pill + 10.0).min(0.3 * width);
 
     let mut last_width = widest(last_names, semibold(f), 5.0 * f);
     let mut first_width = widest(first_names, regular(f), 4.0 * f);
-    let room = (width - last - gap - status).max(2.0 * f);
+    // What the names share: the mark, a gap before it and the margin after are kept.
+    let room = (width - last - 2.0 * gap - status_width - 12.0).max(2.0 * f);
     let mut lines = 1;
     if last_width + first_width > room {
         let share = room / (last_width + first_width);
@@ -947,7 +982,8 @@ pub fn list_columns(
         last_width,
         first: last + last_width + gap,
         first_width,
-        status,
+        status: last + last_width + gap + first_width + gap,
+        status_width,
         row_height: layout::row_height(s) + (lines as f32 - 1.0) * line_height,
     }
 }
@@ -970,7 +1006,7 @@ pub fn list_header(ui: &mut Ui, rect: Rect, columns: &ListColumns) {
     right(rect.left() + columns.eol_right, strings::EOL_SHORT);
     left(columns.last, strings::LAST_NAME);
     left(columns.first, strings::FIRST_NAME);
-    right(rect.right() - 12.0, strings::COURSE);
+    left(columns.status, strings::COURSE);
 }
 
 /// One competitor row, as wide as the ui and `columns.row_height` high.
@@ -1027,11 +1063,16 @@ pub fn list_row(ui: &mut Ui, s: f32, columns: &ListColumns, row: &RowData<'_>) -
 
     if let Some(course) = row.registered {
         let label = registered_label(ui, s, course);
-        let width = (8.0 + small + 4.0 + label.size().x + 10.0).min(columns.status - 12.0);
-        let pill = Rect::from_min_max(
-            pos2(rect.right() - 12.0 - width, y - small * 0.5 - 6.0),
-            pos2(rect.right() - 12.0, y + small * 0.5 + 6.0),
+        let width = (8.0 + small + 4.0 + label.size().x + 10.0).min(columns.status_width);
+        let pill = Rect::from_min_size(
+            pos2(left + columns.status, y - small * 0.5 - 6.0),
+            vec2(width, small + 12.0),
         );
+        // For screen readers and tests; the row under it takes the taps.
+        ui.interact(pill, response.id.with("registered"), Sense::hover())
+            .widget_info(|| {
+                WidgetInfo::labeled(Role::Label, true, strings::registered_on(course))
+            });
         painter.rect_filled(pill, RADIUS_BADGE, color::SUCCESS);
         icons::paint(
             &painter,
@@ -1549,4 +1590,25 @@ pub fn toast(ui: &mut Ui, area: Rect, message: &str, undo: bool, opacity: f32) -
         }
     });
     tapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::course_columns;
+
+    #[test]
+    fn no_course_button_is_alone_on_the_last_row() {
+        // 20 courses and "?": 4 columns would leave "?" alone; 7 × 3 does not.
+        assert_eq!(course_columns(21, 4, 9), 7);
+        // 12 and "?": two rows, the fuller split.
+        assert_eq!(course_columns(13, 4, 9), 7);
+        // Nothing to mend, or nothing that mends it: as it was.
+        assert_eq!(course_columns(6, 3, 9), 3);
+        assert_eq!(course_columns(21, 4, 5), 4);
+        assert_eq!(course_columns(1, 1, 1), 1);
+        for count in 1..=40 {
+            let columns = course_columns(count, 4, 10);
+            assert!(count <= 5 || count % columns != 1, "{count} in {columns}");
+        }
+    }
 }

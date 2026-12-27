@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::icons::{self, Icon};
 use crate::keyboard::{self, KeyAction, KeyLayout, KeyboardState, Query};
-use crate::layout::{self, LayoutInput, PANEL_FOOTER, RECENTS_HEADER, RECENTS_ROW};
+use crate::layout::{self, LayoutInput, PANEL_FOOTER, RECENTS_HEADER};
 use crate::richtext::rich_text;
 use crate::strings;
 use crate::theme::{
@@ -336,7 +336,6 @@ impl Gallery {
     fn main_screen(&mut self, ui: &mut Ui) {
         let s = self.text_scale;
         let screen = ui.max_rect();
-        let landscape = layout::is_landscape(screen.size());
         if let Some(index) = self.panel {
             // Registering takes the whole screen.
             self.registration_panel(ui, screen, index, s);
@@ -350,6 +349,7 @@ impl Gallery {
             keyboard_open: self.keyboard_open,
             recents_expanded: self.recents_expanded,
             row_height: columns.row_height,
+            banner: 0.0,
         });
         ui.painter().rect_filled(
             Rect::from_min_max(regions.search.min, regions.list.max),
@@ -402,7 +402,7 @@ impl Gallery {
             }
         }
 
-        if regions.dock.height() > 0.0 && recents_strip(ui, regions.dock, landscape, s) {
+        if regions.dock.height() > 0.0 && recents_strip(ui, &regions, s) {
             self.recents_expanded = !self.recents_expanded;
         }
 
@@ -1193,7 +1193,8 @@ fn amount_cents(payment: Option<usize>) -> i64 {
 }
 
 /// Recents under the list: four lines (two columns in landscape) or collapsed to one. Returns true when the header was tapped.
-fn recents_strip(ui: &mut Ui, rect: Rect, landscape: bool, s: f32) -> bool {
+fn recents_strip(ui: &mut Ui, regions: &layout::Regions, s: f32) -> bool {
+    let (rect, landscape, row) = (regions.dock, regions.landscape, regions.recents_row());
     ui.painter().rect_filled(rect, 0, color::SURFACE);
     ui.painter().hline(
         rect.x_range(),
@@ -1201,7 +1202,7 @@ fn recents_strip(ui: &mut Ui, rect: Rect, landscape: bool, s: f32) -> bool {
         Stroke::new(1.0, color::LINE_STRONG),
     );
     let size = theme::secondary_size(s).min(26.0);
-    if rect.height() <= RECENTS_ROW {
+    if !regions.recents_expanded {
         // Collapsed: the newest line, then the running totals.
         let response = widgets::tap_target(ui, rect, Sense::click());
         response.widget_info(|| {
@@ -1244,9 +1245,9 @@ fn recents_strip(ui: &mut Ui, rect: Rect, landscape: bool, s: f32) -> bool {
     for (index, entry) in RECENTS.iter().take(layout::RECENTS_SHOWN).enumerate() {
         let min = pos2(
             rect.left() + (index / rows) as f32 * width,
-            header.bottom() + (index % rows) as f32 * RECENTS_ROW,
+            header.bottom() + (index % rows) as f32 * row,
         );
-        let line = Rect::from_min_size(min, vec2(width, RECENTS_ROW));
+        let line = Rect::from_min_size(min, vec2(width, row));
         // Left half: the registration. Right half: the running total it ends.
         let (entry_rect, total_rect) = line.split_left_right_at_fraction(0.6);
         if index == 0 {
