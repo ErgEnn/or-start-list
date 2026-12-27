@@ -474,7 +474,18 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     let pad_size = panel.field.map_or(Vec2::ZERO, |_| {
         keyboard::numpad_size(side_width - 2.0 * PAD)
     });
-    let pinned = PANEL_FOOTER + note_height + price_height + banner_height + pad_size.y;
+    // Next to the amount and Save, where staff look last before handing over the map.
+    let waterproof_height = if panel.draft.view(env.model).waterproof_map {
+        (2.4 * f).max(56.0) + GAP
+    } else {
+        0.0
+    };
+    let pinned = PANEL_FOOTER
+        + note_height
+        + price_height
+        + waterproof_height
+        + banner_height
+        + pad_size.y;
     // Landscape: the form at the left, the amount and Save in a column at the
     // right. Portrait: the form on top, the amount and Save across the bottom.
     let (top, side) = if env.landscape {
@@ -497,6 +508,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     };
     let footer = take(PANEL_FOOTER + note_height);
     let price_row = take(price_height);
+    let waterproof_row = take(waterproof_height);
     let banner = take(banner_height);
     let pad_row = take(pad_size.y);
     // Landscape: how it is paid, above the amount.
@@ -617,10 +629,6 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
                 job.append(text, 0.0, TextFormat::simple(font, color::INK_700));
             }
             wrapped(ui, job, name_width);
-        }
-
-        if view.waterproof_map {
-            waterproof_block(ui, s);
         }
 
         // Rows as tall as a badge, not as a button: the link brings its own tap target.
@@ -971,6 +979,10 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
         painter.galley(banner.min + vec2(PAD, GAP), text, Color32::WHITE);
     }
 
+    if view.waterproof_map {
+        let rect = waterproof_row.shrink2(vec2(PAD, 0.0)).with_max_y(waterproof_row.bottom() - GAP);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| waterproof_block(ui, s));
+    }
     price(ui, price_row, s, &view, field, typed, &mut edits);
 
     region(ui, "panel-footer", footer, |ui| {

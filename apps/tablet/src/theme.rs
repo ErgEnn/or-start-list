@@ -86,9 +86,9 @@ pub fn semibold(size: f32) -> FontId {
 }
 
 /// For numbers: EOL codes, years, card numbers, times, amounts in tables.
-/// Hack runs larger than Inter at the same size, hence the factor.
+/// Inter with its tabular digits: every digit as wide as the next, same look as the text.
 pub fn mono(size: f32) -> FontId {
-    FontId::monospace((size * 0.9).round())
+    FontId::monospace(size)
 }
 
 /// Content font size `f` for text scale `s` (1.0–2.5).
@@ -141,14 +141,15 @@ fn fonts() -> FontDefinitions {
     fonts
         .families
         .insert(FontFamily::Proportional, vec!["Inter-Regular".into()]);
-    // Numbers are set in Hack, so that digits line up; anything it lacks falls back to Inter.
-    let mono = include_bytes!("../assets/fonts/Hack-Regular.ttf");
+    // Inter-Regular with the digits swapped for its own tabular ones (the `tnum` feature,
+    // which egui cannot switch on), so that numbers line up in columns.
+    let mono = include_bytes!("../assets/fonts/Inter-Tabular.ttf");
     fonts
         .font_data
-        .insert("Hack".into(), Arc::new(FontData::from_static(mono)));
+        .insert("Inter-Tabular".into(), Arc::new(FontData::from_static(mono)));
     fonts.families.insert(
         FontFamily::Monospace,
-        vec!["Hack".into(), "Inter-Regular".into()],
+        vec!["Inter-Tabular".into(), "Inter-Regular".into()],
     );
     fonts.families.insert(
         FontFamily::Name("semibold".into()),
