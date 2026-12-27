@@ -80,8 +80,6 @@ pub struct DraftView<'a> {
     /// recorded: set only with method "other".
     pub quote: Option<Quote>,
     pub payer: Option<&'a PaymentGroup>,
-    /// For a voucher-group payer: the competitor's vouchers left after this save.
-    pub vouchers_left: Option<usize>,
     /// P6: the amount to collect unless staff type another.
     pub default_paid: Option<i64>,
     /// The amount that will be recorded; `None` while something prevents a price.
@@ -251,10 +249,6 @@ impl Draft {
         });
         let payer_of_quote = quote.as_ref().and_then(|quote| quote.payer.as_ref());
         let payer = payer_of_quote.and_then(|payer| model.payment_group(&payer.group_id));
-        let vouchers_left = payer.filter(|group| group.uses_vouchers).map(|group| {
-            let spent_now = payer_of_quote.is_some_and(|payer| payer.voucher_id.is_some());
-            model.free_voucher_count(id, &group.id) - usize::from(spent_now)
-        });
 
         let default_paid = quote.as_ref().map(|quote| quote.default_paid(method));
         let typed = self.paid.as_deref().map(parse_euros);
@@ -300,7 +294,6 @@ impl Draft {
             pickable,
             quote,
             payer,
-            vouchers_left,
             default_paid,
             paid,
             paid_text: self.paid.as_deref(),

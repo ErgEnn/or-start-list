@@ -16,6 +16,6 @@ pub use change::{Change, Key, Row, project};
 pub use domain::*;
 pub use draft::{CourseChoice, Draft, DraftView, Problem};
 pub use event::{Envelope, LocalEvent};
-pub use model::{CompetitorIdx, Filter, Hits, Jump, JumpIndex, JumpLetter, Model, RowView, SEARCH_LIMIT};
+pub use model::{CompetitorIdx, Filter, Hits, Model, RowView, SEARCH_LIMIT};
 pub use money::{MoneyError, format_euros, parse_euros};
 pub use rules::{Payer, Quote};

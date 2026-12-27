@@ -756,25 +756,6 @@ impl Model {
         self.slots.iter().flatten().map(|slot| &slot.competitor)
     }
 
-    /// J1, J4: the letters present in a list and where each starts.
-    pub fn jump_index(&self, list: &[CompetitorIdx]) -> JumpIndex {
-        let alphabet: Vec<String> = text::ESTONIAN_ALPHABET.chars().map(|letter| letter.to_uppercase().collect()).collect();
-        let mut letters: Vec<Option<JumpLetter>> = vec![None; alphabet.len()];
-        for (row, idx) in list.iter().enumerate() {
-            let Some(slot) = self.slot(*idx) else { continue };
-            let name = &slot.competitor.last_name;
-            let Some(letter) = text::jump_prefix(name, 1) else { continue };
-            let Some(at) = alphabet.iter().position(|known| *known == letter) else { continue };
-            let entry = letters[at].get_or_insert_with(|| JumpLetter { letter, row, prefixes: Vec::new() });
-            if let Some(prefix) = text::jump_prefix(name, 2)
-                && !entry.prefixes.iter().any(|(known, _)| *known == prefix)
-            {
-                entry.prefixes.push((prefix, row));
-            }
-        }
-        JumpIndex { letters: letters.into_iter().flatten().collect() }
-    }
-
     // ---- registrations and money ----
 
     /// The competitor's registration at the selected event, unless cancelled.
@@ -827,77 +808,5 @@ impl Model {
     pub fn desk_price(&self, competitor_id: &str, group: &PaymentGroup, full_cents: i64) -> i64 {
         let member = self.members_of(competitor_id).iter().find(|member| member.payment_group_id == group.id);
         payer_price(full_cents, member.and_then(|m| m.price_override_cents), group.price_override_cents)
-    }
-
-    /// How many vouchers of a group the competitor can still use at the selected
-    /// event, counting the one its registration there already names.
-    pub fn free_voucher_count(&self, competitor_id: &str, group_id: &str) -> usize {
-        free_vouchers(self.vouchers_of(competitor_id), self.registrations_of(competitor_id), group_id, self.editing()).count()
-    }
-}
-
-/// J1: the quick-jump bar of one list.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct JumpIndex {
-    /// In alphabet order: `A…R S Š Z Ž T U V W Õ Ä Ö Ü X Y`.
-    pub letters: Vec<JumpLetter>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JumpLetter {
-    /// Upper case, as [`text::jump_prefix`] gives it.
-    pub letter: String,
-    /// First row of the list with this initial.
-    pub row: usize,
-    /// The letter's two-letter prefixes (`"KA"`, `"KE"`, …) and their first rows.
-    pub prefixes: Vec<(String, usize)>,
-}
-
-impl JumpIndex {
-    /// The first row for a letter or a two-letter prefix.
-    pub fn row(&self, key: &str) -> Option<usize> {
-        let letter = self.letters.iter().find(|entry| key.starts_with(&entry.letter))?;
-        if key == letter.letter {
-            return Some(letter.row);
-        }
-        letter.prefixes.iter().find(|(prefix, _)| prefix == key).map(|(_, row)| *row)
-    }
-}
-
-/// J2, J3: what is selected in the quick-jump bar. Rows whose
-/// `jump_prefix(last_name, n)` equals the selection are the highlighted ones.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Jump(Option<String>);
-
-impl Jump {
-    /// The selected letter or two-letter prefix. While something is selected the
-    /// bar shows that letter's prefixes and a close button.
-    pub fn selected(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
-
-    /// A tap on a letter or prefix. Returns the row to scroll to. Tapping the
-    /// selected prefix again goes back to its letter.
-    pub fn tap(&mut self, key: &str, index: &JumpIndex) -> Option<usize> {
-        let again = self.0.as_deref() == Some(key);
-        let key = match key.char_indices().nth(1) {
-            Some((second, _)) if again => &key[..second],
-            _ => key,
-        };
-        let row = index.row(key)?;
-        self.0 = Some(key.to_owned());
-        Some(row)
-    }
-
-    /// The close button, and J3: call it when the filter changes.
-    pub fn close(&mut self) {
-        self.0 = None;
-    }
-
-    /// J3: call it when the list changed; the selection is dropped if it left the list.
-    pub fn retain(&mut self, index: &JumpIndex) {
-        if self.0.as_deref().is_some_and(|key| index.row(key).is_none()) {
-            self.0 = None;
-        }
     }
 }

@@ -132,12 +132,13 @@ async fn session(sink: &impl Fn(SiEvent), connected: &mut bool) -> btleplug::Res
         match timeout(WATCH, notifications.next()).await {
             Ok(Some(notification)) if notification.uuid == CARD_STATE => {
                 let Some(event) = decode(&notification.value) else { continue };
+                let card = matches!(event, SiEvent::Card(_));
+                // First the card, then the beep: the screen never waits for the reader's answer.
+                sink(event);
                 // In readout mode the reader stays silent until told the card was taken.
-                // The beep is not worth losing the card for, so a failure is ignored.
-                if let (SiEvent::Card(_), Some(card_data)) = (&event, card_data) {
+                if let (true, Some(card_data)) = (card, card_data) {
                     let _ = reader.write(card_data, &FEEDBACK_OK, WriteType::WithResponse).await;
                 }
-                sink(event);
             }
             Ok(Some(_)) => {}
             Ok(None) => return Ok(()),

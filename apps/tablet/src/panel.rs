@@ -476,7 +476,7 @@ pub(crate) fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, env: &Env<'_>) ->
     });
     // Next to the amount and Save, where staff look last before handing over the map.
     let waterproof_height = if panel.draft.view(env.model).waterproof_map {
-        (2.4 * f).max(56.0) + GAP
+        waterproof_height(f) + GAP
     } else {
         0.0
     };
@@ -1192,12 +1192,17 @@ fn payment(ui: &mut Ui, s: f32, view: &DraftView<'_>, model: &Model, edits: &mut
     }
 }
 
+fn waterproof_height(f: f32) -> f32 {
+    (2.4 * f).max(56.0)
+}
+
 /// The map preference says "waterproof": a block nobody at the desk can miss.
 fn waterproof_block(ui: &mut Ui, s: f32) {
     let f = theme::content_size(s);
-    let height = (2.4 * f).max(56.0);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), waterproof_height(f)),
+        Sense::hover(),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Label, true, strings::WATERPROOF_MAP)
     });

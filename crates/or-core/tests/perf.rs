@@ -84,7 +84,4 @@ fn timings_at_50k() {
         let hits = model.search(query, Filter::All).unwrap();
         println!("search {query:?}: {} hits in {:?}", hits.total, started.elapsed());
     }
-    let started = Instant::now();
-    let index = model.jump_index(model.list(Filter::All));
-    println!("jump index over {} rows: {:?} ({} letters)", RETURNING, started.elapsed(), index.letters.len());
 }

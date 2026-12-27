@@ -308,7 +308,6 @@ fn vector_16_an_edit_keeps_its_own_voucher() {
     let mut draft = desk.open("100");
     let view = draft.view(&desk.model);
     assert_eq!((view.paid, view.payer.map(|group| group.id.as_str())), (Some(250), Some("G")));
-    assert_eq!(view.vouchers_left, Some(0));
     draft.set_course(CourseChoice::Course("c2".into()));
     desk.save(&draft);
     let edited = desk.model.registration("100").unwrap();
@@ -317,7 +316,6 @@ fn vector_16_an_edit_keeps_its_own_voucher() {
     // A lower id that becomes free later does not replace it.
     desk.model.apply([Change::Put(voucher("v0", "G", "100"))]);
     let draft = desk.open("100");
-    assert_eq!(draft.view(&desk.model).vouchers_left, Some(1));
     desk.save(&draft);
     assert_eq!(desk.model.registration("100").unwrap().voucher_id.as_deref(), Some("v1"));
 }
@@ -430,10 +428,8 @@ fn one_voucher_desk(vouchers: &[&str]) -> Desk {
 fn two_vouchers_the_second_event_uses_the_other_one() {
     let mut desk = one_voucher_desk(&["v2", "v1"]);
     desk.select(EARLIER);
-    assert_eq!(desk.open("100").view(&desk.model).vouchers_left, Some(1));
     assert_eq!(desk.register().voucher_id.as_deref(), Some("v1"));
     desk.select(TODAY);
-    assert_eq!(desk.open("100").view(&desk.model).vouchers_left, Some(0));
     assert_eq!(desk.register().voucher_id.as_deref(), Some("v2"));
 }
 
@@ -492,7 +488,7 @@ fn desk_pick_of_a_voucher_group_records_the_payer_without_a_voucher() {
     draft.set_method(PaymentMethod::Other);
     draft.pick_payer(Some("G"));
     let view = draft.view(&desk.model);
-    assert_eq!((view.paid, view.vouchers_left), (Some(250), Some(0)));
+    assert_eq!(view.paid, Some(250));
     let events = desk.save(&draft);
     assert!(matches!(&events[..], [LocalEvent::RegistrationSaved { paid_cents: 250, paying_group_id: Some(payer), voucher_id: None, .. }] if payer == "G"));
 
@@ -994,45 +990,4 @@ fn a_draft_without_a_group_cannot_be_saved() {
     let view = draft.view(&desk.model);
     assert_eq!((view.quote.is_none(), view.paid), (true, None));
     assert_eq!(draft.commit(&desk.model), Err(vec![Problem::NoGroup]));
-}
-
-// ---- quick jump ----
-
-#[test]
-fn j1_to_j4_quick_jump() {
-    let mut rows = vec![Row::PaymentGroup(group("G", 0, None))];
-    for (n, name) in ["Kask", "Kelder", "Kesk", "Égert", "Šmidt", "Saar", "Õun", "7up"].iter().enumerate() {
-        rows.push(Row::Competitor(person(&format!("6{n}"), name, "A")));
-        rows.push(member("G", &format!("6{n}"), None));
-    }
-    let desk = Desk::new(rows);
-    let list = desk.model.list(Filter::All);
-    // Sorted: 7up, Égert, Kask, Kelder, Kesk, Saar, Šmidt, Õun
-    let index = desk.model.jump_index(list);
-    let letters: Vec<&str> = index.letters.iter().map(|entry| entry.letter.as_str()).collect();
-    assert_eq!(letters, ["E", "K", "S", "Š", "Õ"]); // J1: present only, alphabet order; J4: É under E
-    assert_eq!(index.row("E"), Some(1));
-    assert_eq!(index.letters[1].prefixes, [("KA".to_owned(), 2), ("KE".to_owned(), 3)]);
-
-    // J2
-    let mut jump = Jump::default();
-    assert_eq!(jump.tap("K", &index), Some(2));
-    assert_eq!(jump.selected(), Some("K"));
-    assert_eq!(jump.tap("KE", &index), Some(3));
-    assert_eq!(jump.selected(), Some("KE"));
-    assert_eq!(jump.tap("KE", &index), Some(2)); // again: back to the letter
-    assert_eq!(jump.selected(), Some("K"));
-    assert_eq!(jump.tap("Q", &index), None);
-    assert_eq!(jump.selected(), Some("K"));
-
-    // J3: the prefix leaves the list.
-    jump.tap("Š", &index);
-    let without = desk.model.jump_index(&list[..6]);
-    jump.retain(&without);
-    assert_eq!(jump.selected(), None);
-    jump.tap("K", &index);
-    jump.retain(&without);
-    assert_eq!(jump.selected(), Some("K"));
-    jump.close();
-    assert_eq!(jump.selected(), None);
 }

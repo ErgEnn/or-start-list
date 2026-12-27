@@ -143,6 +143,8 @@ fn fonts() -> FontDefinitions {
         .insert(FontFamily::Proportional, vec!["Inter-Regular".into()]);
     // Inter-Regular with the digits swapped for its own tabular ones (the `tnum` feature,
     // which egui cannot switch on), so that numbers line up in columns.
+    // Made with fontTools: every cmap entry whose glyph the `tnum` lookup maps is pointed
+    // at the mapped glyph. Repeat that when Inter-Regular.ttf is replaced.
     let mono = include_bytes!("../assets/fonts/Inter-Tabular.ttf");
     fonts
         .font_data

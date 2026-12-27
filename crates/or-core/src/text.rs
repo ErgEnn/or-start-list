@@ -5,9 +5,8 @@
 //! * [`collation_key`] orders names the way an Estonian reader expects
 //!   (`a b … r s š z ž t u v w õ ä ö ü x y`). It keeps `š ž õ ä ö ü` as letters
 //!   of their own.
-//! * [`fold`] makes matching forgiving. It lower-cases, reads `š ž` as `s z`
-//!   and strips foreign diacritics, so `sarlote` finds `Šarlote` and `egert`
-//!   finds `Égert`. `õ ä ö ü` stay distinct.
+//! * [`fold`] makes matching forgiving. It lower-cases and strips every
+//!   diacritic, so `sarlote` finds `Šarlote` and `oun` finds `Õunapuu`.
 
 use std::cmp::Ordering;
 
@@ -145,19 +144,10 @@ pub fn words(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The folded words of a text: `"Mari-Liis  O'Neil"` gives `mari`, `liis`, `o`, `neil`.
-pub fn tokens(text: &str) -> Vec<String> {
-    words(text).into_iter().map(|(_, folded)| folded).collect()
-}
-
 /// `typed` is within one typing error of the start of `word`: one letter
 /// substituted, missing, extra, or two neighbours swapped. Also true when
 /// `word` simply starts with `typed`.
-pub fn within_one_typo(typed: &str, word: &str) -> bool {
-    within_one_typo_bytes(typed.as_bytes(), word.as_bytes())
-}
-
-/// [`within_one_typo`] on UTF-8 bytes, for the search records.
+/// Both are UTF-8 bytes, as the search records hold them.
 pub(crate) fn within_one_typo_bytes(typed: &[u8], word: &[u8]) -> bool {
     /// A text split after its first letter.
     fn split(text: &[u8]) -> (&[u8], &[u8]) {
@@ -183,34 +173,6 @@ pub(crate) fn within_one_typo_bytes(typed: &[u8], word: &[u8]) -> bool {
     };
     // Substituted; missing; extra; swapped.
     b1.starts_with(a1) || b1.starts_with(a) || b.starts_with(a1) || swapped()
-}
-
-/// The first `length` letters of a name, upper-cased, used by the quick-jump
-/// bar. Estonian letters stay distinct (`Š` is not `S`); a letter with a foreign
-/// diacritic is filed under its base letter, as in sorting (`Égert` under `E`).
-/// Returns `None` when the name is shorter than `length`.
-pub fn jump_prefix(name: &str, length: usize) -> Option<String> {
-    let mut prefix = String::new();
-    let mut count = 0;
-    for original in name.trim().chars().flat_map(char::to_lowercase) {
-        let mut push = |letter: char| {
-            if count < length {
-                prefix.extend(letter.to_uppercase());
-                count += 1;
-            }
-        };
-        if estonian_weight(original).is_some() {
-            push(original);
-        } else if let Some(expansion) = expand_special(original) {
-            expansion.chars().for_each(push);
-        } else if let Some(base) = original.nfd().find(|part| !is_combining_mark(*part)) {
-            push(base);
-        }
-        if count == length {
-            return Some(prefix);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -283,29 +245,11 @@ mod tests {
             ("oun", "õunapuu"),
             ("õnu", "õunapuu"),
         ] {
-            assert!(within_one_typo(typed, word), "{typed} {word}");
+            assert!(within_one_typo_bytes(typed.as_bytes(), word.as_bytes()), "{typed} {word}");
         }
         for (typed, word) in [("tann", "tammik"), ("mmat", "tamm"), ("tammxy", "tamm"), ("kask", "tamm"), ("ta", "")] {
-            assert!(!within_one_typo(typed, word), "{typed} {word}");
+            assert!(!within_one_typo_bytes(typed.as_bytes(), word.as_bytes()), "{typed} {word}");
         }
-    }
-
-    #[test]
-    fn tokens_split_on_anything_not_alphanumeric() {
-        assert_eq!(tokens("Mari-Liis  O'Neil"), vec!["mari", "liis", "o", "neil"]);
-        assert_eq!(tokens("  tamm, 123 "), vec!["tamm", "123"]);
-        assert!(tokens(" - ").is_empty());
-    }
-
-    #[test]
-    fn jump_prefix_keeps_estonian_letters() {
-        assert_eq!(jump_prefix("Šmigun", 1).as_deref(), Some("Š"));
-        assert_eq!(jump_prefix(" õun", 2).as_deref(), Some("ÕU"));
-        assert_eq!(jump_prefix("A", 2), None);
-        assert_eq!(jump_prefix("", 1), None);
-        // J4: filed under the base letter.
-        assert_eq!(jump_prefix("Égert", 2).as_deref(), Some("EG"));
-        assert_eq!(jump_prefix("Øyvind", 1).as_deref(), Some("O"));
     }
 
     #[test]
